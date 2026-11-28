@@ -1,6 +1,6 @@
 # potok mapa
 
-Mapa podgrupa jedne grupe: Potok aplikacija koja prikazuje mapu Srbije (ili prikaz koji urednici sačuvaju) i na njoj kao pinove sve podgrupe neposredno ispod svoje grupe koje imaju mesto na mapi. Napravljena je po šablonu [potok-vite](https://github.com/aberged/potok-vite/tree/align-alt-descriptions): Vite, TypeScript, Tailwind, daisyUI sa prefiksom `d-` i lit-html, uz [Leaflet](https://leafletjs.com) i [supercluster](https://github.com/mapbox/supercluster).
+Mapa podgrupa jedne grupe: Potok aplikacija koja prikazuje mapu Srbije (ili prikaz koji urednici sačuvaju) i na njoj kao pinove sve podgrupe neposredno ispod svoje grupe koje imaju mesto na mapi. Napravljena je po šablonu [potok-vite](https://github.com/aberged/potok-vite): Vite, TypeScript, Tailwind, daisyUI sa prefiksom `d-` i lit-html, uz [Leaflet](https://leafletjs.com) i [supercluster](https://github.com/mapbox/supercluster).
 
 Mesto je obična grupa. Dobija ga u svojim podešavanjima, na kartici **Lokacija** (geografska širina, dužina i pin), ili ga neko doda sa mape.
 
