@@ -1,5 +1,12 @@
 import Supercluster from 'supercluster';
-import type { PotokMapConfig, PotokPinCount, PotokPinPath, PotokPlace, PotokPlaceCluster } from './potok';
+import type {
+  PotokMapConfig,
+  PotokPinCount,
+  PotokPinLook,
+  PotokPinPath,
+  PotokPlace,
+  PotokPlaceCluster,
+} from './potok';
 
 // What the map knows apart from Leaflet: how each place looks, how places
 // gather into clusters, and which of them are in view. Kept free of the DOM,
@@ -269,6 +276,35 @@ export function pinOptions(
 /** A pick of the pin filter turned on or off. */
 export function togglePin(picked: readonly string[], key: string): string[] {
   return picked.includes(key) ? picked.filter((row) => row !== key) : [...picked, key];
+}
+
+// --- The pins a new place can take ---
+
+export type PinSectionKey = 'reports' | 'places' | 'community' | 'nature';
+
+export type PinSection = { key: PinSectionKey; icons: PotokPinLook[] };
+
+/** The section of an icon's tone, as Potok's settings head them: any other tone is a report. */
+function sectionOf(tone: string): PinSectionKey {
+  return tone === 'places' || tone === 'community' || tone === 'nature' ? tone : 'reports';
+}
+
+/**
+ * The icons under the headings of Potok's settings, reports and safety
+ * first, as a new place on a map is most often one; the other sections and
+ * the icons in each keep the catalogue's order.
+ */
+export function pinSections(icons: PotokPinLook[]): PinSection[] {
+  const sections = new Map<PinSectionKey, PotokPinLook[]>([['reports', []]]);
+
+  for (const icon of icons) {
+    const key = sectionOf(icon.tone);
+    const rows = sections.get(key);
+    if (rows) rows.push(icon);
+    else sections.set(key, [icon]);
+  }
+
+  return [...sections].filter(([, rows]) => rows.length > 0).map(([key, rows]) => ({ key, icons: rows }));
 }
 
 // --- A big map's view ---

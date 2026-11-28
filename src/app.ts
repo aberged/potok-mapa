@@ -35,6 +35,7 @@ import {
   mergeMarkers,
   pinCounts,
   pinOptions,
+  pinSections,
   placeKey,
   ringGradient,
   sameSpot,
@@ -44,8 +45,10 @@ import {
   viewBox,
   type Bounds,
   type Index,
+  type Look,
   type PinOption,
   type Pins,
+  type PinSectionKey,
 } from './places';
 import type {
   PotokConfig,
@@ -62,7 +65,8 @@ import type {
 // map of Serbia or of the view its editors saved. A tap on a pin opens the
 // group's description on Potok's page, over the map (`showGroup`), where its
 // own app works with that group's rights. Whoever may make sub-groups here
-// adds a place where the map's middle is.
+// adds a place where the map's middle is, picking its pin: it becomes a chat,
+// the first kind of Potok's "Create sub-group" menu, with that pin.
 //
 // An area among them (`shape: "area"`) is only the shape of its group, as on
 // Potok's map: the kind chips and the search keep it or leave it out like any
@@ -93,7 +97,7 @@ import type {
 
 type Adding =
   | { step: 'aim' }
-  | { step: 'form'; lat: number; lng: number; name: string; kind: string; saving: boolean; error: string | null };
+  | { step: 'form'; lat: number; lng: number; name: string; pin: string | null; saving: boolean; error: string | null };
 
 // The places at a spot of a small map (`spot`, by id) or of a big one (`at`,
 // as `listPlacesAt` gave them).
@@ -1182,24 +1186,30 @@ export function mountMap(root: HTMLElement) {
     set({ adding: null });
   };
 
+  // The kind a new place gets: a chat, the first of Potok's "Create sub-group"
+  // menu, as the viewer picks only its pin; `createPlace` takes no place
+  // without a kind.
+  const placeKind = (): string => {
+    const kinds = state.config?.place_kinds ?? [];
+    return kinds.some((kind) => kind.key === 'chat') ? 'chat' : (kinds[0]?.key ?? 'chat');
+  };
+
+  // A new place's pin as it will show: the icon, with the kind's mark.
+  const newPlaceLook = (pin: string) => lookOf({ kind: placeKind(), pin, picture_url: null }, pins());
+
+  const draftIcon = (look: Look) =>
+    L.divIcon({ html: pinSvg(look, pins()), className: 'pm-pin is-draft', iconSize: [32, 40], iconAnchor: [16, 39] });
+
+  // Until a pin is picked the draft is the plain one the aim showed.
   const aimHere = () => {
     if (!map || !state.config) return;
 
     const center = map.getCenter().wrap();
-    const kind = state.config.place_kinds[0]?.key ?? 'chat';
 
     draft?.remove();
-    draft = L.marker(center, {
-      icon: L.divIcon({
-        html: pinSvg(lookOf({ kind, pin: null, picture_url: null }, pins()), pins()),
-        className: 'pm-pin is-draft',
-        iconSize: [32, 40],
-        iconAnchor: [16, 39],
-      }),
-      interactive: false,
-    }).addTo(map);
+    draft = L.marker(center, { icon: draftIcon(kindLook('none')), interactive: false }).addTo(map);
 
-    set({ adding: { step: 'form', lat: center.lat, lng: center.lng, name: '', kind, saving: false, error: null } });
+    set({ adding: { step: 'form', lat: center.lat, lng: center.lng, name: '', pin: null, saving: false, error: null } });
   };
 
   const updateForm = (patch: Partial<Extract<Adding, { step: 'form' }>>) => {
@@ -1207,16 +1217,7 @@ export function mountMap(root: HTMLElement) {
 
     const adding = { ...state.adding, ...patch };
 
-    if (patch.kind && draft && state.config) {
-      draft.setIcon(
-        L.divIcon({
-          html: pinSvg(lookOf({ kind: patch.kind, pin: null, picture_url: null }, pins()), pins()),
-          className: 'pm-pin is-draft',
-          iconSize: [32, 40],
-          iconAnchor: [16, 39],
-        }),
-      );
-    }
+    if (patch.pin && draft) draft.setIcon(draftIcon(newPlaceLook(patch.pin)));
 
     set({ adding });
   };
@@ -1232,9 +1233,21 @@ export function mountMap(root: HTMLElement) {
       return;
     }
 
+    // A Potok that sends no icons takes the place with its kind's pin.
+    if (adding.pin === null && pins().icons.length > 0) {
+      updateForm({ error: t('pinNeeded') });
+      return;
+    }
+
     updateForm({ saving: true, error: null });
     const reply = await potok
-      .createPlace({ name, kind: adding.kind, lat: round6(adding.lat), lng: round6(adding.lng) })
+      .createPlace({
+        name,
+        kind: placeKind(),
+        lat: round6(adding.lat),
+        lng: round6(adding.lng),
+        ...(adding.pin ? { pin: adding.pin } : {}),
+      })
       .catch(() => null);
 
     if (!reply || !reply.ok) {
@@ -1428,7 +1441,7 @@ export function mountMap(root: HTMLElement) {
       ${state.panel ? panel(state.panel) : nothing}
       ${state.here && !state.adding && !state.panel ? hereCard(state.here) : nothing}
       ${state.adding?.step === 'aim' ? aimCard() : nothing}
-      ${state.adding?.step === 'form' ? placeForm(state.adding, config) : nothing}
+      ${state.adding?.step === 'form' ? placeForm(state.adding) : nothing}
       ${state.legendForm && !state.adding ? legendSheet(state.legendForm, pinChoices) : nothing}
       ${config.can_create_places && !state.adding && !state.panel && !state.here && !state.legendForm
         ? html`<div class="pm-bottom">
@@ -1750,8 +1763,51 @@ export function mountMap(root: HTMLElement) {
     </div>
   `;
 
-  const placeForm = (adding: Extract<Adding, { step: 'form' }>, config: PotokMapConfig) => html`
-    <form class="pm-sheet" @submit=${createPlace} novalidate>
+  const SECTION_TITLES: Record<PinSectionKey, Parameters<Translate>[0]> = {
+    reports: 'sectionReports',
+    places: 'sectionPlaces',
+    community: 'sectionCommunity',
+    nature: 'sectionNature',
+  };
+
+  // The pins a new place can take, under the headings of the group's settings
+  // in Potok, reports first; each named as this map's legend names it.
+  const pinPicker = (adding: Extract<Adding, { step: 'form' }>) => {
+    const sections = pinSections(pins().icons);
+    if (sections.length === 0) return nothing;
+
+    const legend = legendOf(state.appConfig?.data);
+
+    // A radio group rather than a fieldset: a fieldset's content does not
+    // shrink with it in a flex column, so its pins would not scroll.
+    return html`<div class="pm-pin-picker" role="radiogroup" aria-labelledby="pm-pin-label">
+      <p id="pm-pin-label" class="mb-1 text-sm font-medium">${t('pin')}</p>
+      <div class="pm-pin-scroll">
+        ${sections.map(
+          (section) => html`<p class="pm-pin-section">${t(SECTION_TITLES[section.key])}</p>
+            <div class="pm-pin-grid">
+              ${section.icons.map(
+                (pin) => html`<label class="pm-pin-choice ${adding.pin === pin.key ? 'is-active' : ''}">
+                  <input
+                    type="radio"
+                    name="pin"
+                    class="sr-only"
+                    value=${pin.key}
+                    .checked=${adding.pin === pin.key}
+                    @change=${() => updateForm({ pin: pin.key, error: null })}
+                  />
+                  <span class="pm-pin-choice-pin">${unsafeSVG(pinSvg(newPlaceLook(pin.key), pins(), { size: 34 }))}</span>
+                  <span class="pm-pin-choice-name">${legend[pin.key] ?? pin.title}</span>
+                </label>`,
+              )}
+            </div>`,
+        )}
+      </div>
+    </div>`;
+  };
+
+  const placeForm = (adding: Extract<Adding, { step: 'form' }>) => html`
+    <form class="pm-sheet pm-place-form" @submit=${createPlace} novalidate>
       <h2 class="font-semibold">${t('newPlace')}</h2>
       <label class="flex flex-col gap-1 text-sm">
         <span class="font-medium">${t('name')}</span>
@@ -1766,25 +1822,7 @@ export function mountMap(root: HTMLElement) {
           @input=${(event: Event) => updateForm({ name: (event.target as HTMLInputElement).value, error: null })}
         />
       </label>
-      <fieldset class="flex flex-col gap-1.5">
-        <legend class="mb-1 text-sm font-medium">${t('kind')}</legend>
-        <div class="pm-kinds">
-          ${config.place_kinds.map(
-            (kind) => html`<label class="pm-kind ${adding.kind === kind.key ? 'is-active' : ''}">
-              <input
-                type="radio"
-                name="kind"
-                class="sr-only"
-                value=${kind.key}
-                .checked=${adding.kind === kind.key}
-                @change=${() => updateForm({ kind: kind.key })}
-              />
-              <span class="pm-kind-pin">${unsafeSVG(pinSvg(kindLook(kind.key), pins(), { size: 30 }))}</span>
-              <span class="truncate">${kind.title}</span>
-            </label>`,
-          )}
-        </div>
-      </fieldset>
+      ${pinPicker(adding)}
       ${adding.error ? html`<p class="text-sm text-error" role="alert">${adding.error}</p>` : nothing}
       <div class="flex justify-end gap-2">
         <button type="button" class="pm-pill" @click=${cancelAdding}>${t('cancel')}</button>

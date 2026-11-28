@@ -17,6 +17,7 @@ import {
   pinCounts,
   pinKeyOf,
   pinOptions,
+  pinSections,
   placeKey,
   ringGradient,
   sameSpot,
@@ -248,6 +249,39 @@ describe('the pin filter', () => {
     });
     expect(legendOf({ legend: ['Poginuli'] })).toEqual({});
     expect(legendOf(null)).toEqual({});
+  });
+});
+
+describe('the pins a new place can take', () => {
+  const keysOf = (rows: { key: string }[]) => rows.map((row) => row.key);
+  const ofTone = (tone: string) => keysOf(pins.icons.filter((icon) => icon.tone === tone));
+
+  it('puts reports and safety first, its alerts and reports in the catalogue order', () => {
+    const sections = pinSections(pins.icons);
+
+    expect(sections[0].key).toBe('reports');
+    expect(keysOf(sections[0].icons)).toEqual(['problem', 'warning', 'emergency', 'safety', 'waste', 'power', 'idea']);
+  });
+
+  it('keeps the other sections and their icons in the catalogue order, each icon once', () => {
+    const sections = pinSections(pins.icons);
+
+    expect(keysOf(sections)).toEqual(['reports', 'places', 'community', 'nature']);
+    expect(keysOf(sections[1].icons)).toEqual(ofTone('places'));
+    expect(keysOf(sections[2].icons)).toEqual(ofTone('community'));
+    expect(keysOf(sections[3].icons)).toEqual(ofTone('nature'));
+    expect(sections.flatMap((section) => keysOf(section.icons)).sort()).toEqual(keysOf(pins.icons).sort());
+  });
+
+  it('counts a tone it does not know as a report and leaves out empty sections', () => {
+    const icon = (key: string, tone: string) => ({ key, title: key, tone, paths: [] });
+
+    expect(pinSections([icon('bench', 'places'), icon('flood', 'water')])).toEqual([
+      { key: 'reports', icons: [icon('flood', 'water')] },
+      { key: 'places', icons: [icon('bench', 'places')] },
+    ]);
+    expect(pinSections([icon('bench', 'places')]).map((section) => section.key)).toEqual(['places']);
+    expect(pinSections([])).toEqual([]);
   });
 });
 
