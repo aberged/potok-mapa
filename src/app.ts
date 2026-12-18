@@ -33,6 +33,7 @@ import {
   legendOf,
   lookOf,
   mergeMarkers,
+  newPlaceKind,
   pinCounts,
   pinOptions,
   pinSections,
@@ -52,6 +53,7 @@ import {
 } from './places';
 import type {
   PotokConfig,
+  PotokContentFormat,
   PotokMapConfig,
   PotokPinCount,
   PotokPlace,
@@ -60,13 +62,29 @@ import type {
   PotokPlacesQuery,
   PotokPlacesView,
 } from './potok';
+import {
+  builtInTemplates,
+  cleanedValues,
+  customTemplate,
+  emptyValues,
+  encodeBuiltIn,
+  MAX_CUSTOM_ITEMS,
+  MAX_PICTURES,
+  missingFields,
+  type FieldValues,
+  type Template,
+  type TemplateField,
+} from './templates';
 
 // The map app: the sub-groups of its group that have a place, as pins on a
 // map of Serbia or of the view its editors saved. A tap on a pin opens the
 // group's description on Potok's page, over the map (`showGroup`), where its
 // own app works with that group's rights. Whoever may make sub-groups here
-// adds a place where the map's middle is, picking its pin: it becomes a chat,
-// the first kind of Potok's "Create sub-group" menu, with that pin.
+// adds a place where the map's middle is, picking its pin and, where Potok
+// takes a description, a template for it: one of the built-in ones or the
+// group's own, filled in a form and rendered as the new place's description.
+// It becomes a page, whose description opens first, with that pin and
+// description.
 //
 // An area among them (`shape: "area"`) is only the shape of its group, as on
 // Potok's map: the kind chips and the search keep it or leave it out like any
@@ -95,9 +113,20 @@ import type {
 //
 // Leaflet draws the map and the pins; lit-html draws what floats over it.
 
+type AddingBase = { lat: number; lng: number; name: string; pin: string | null };
+
 type Adding =
   | { step: 'aim' }
-  | { step: 'form'; lat: number; lng: number; name: string; pin: string | null; saving: boolean; error: string | null };
+  | ({ step: 'form'; saving: boolean; error: string | null } & AddingBase)
+  | ({ step: 'template'; error: string | null } & AddingBase)
+  | ({
+      step: 'fill';
+      template: Template;
+      values: FieldValues;
+      saving: boolean;
+      uploading: number;
+      error: string | null;
+    } & AddingBase);
 
 // The places at a spot of a small map (`spot`, by id) or of a big one (`at`,
 // as `listPlacesAt` gave them).
@@ -184,6 +213,7 @@ export function mountMap(root: HTMLElement) {
   const lang = document.documentElement.lang;
   const t = translator(lang);
   const potok = window.potok;
+  const builtIn = builtInTemplates(t);
 
   const mapEl = document.createElement('div');
   mapEl.className = 'pm-map';
@@ -220,6 +250,12 @@ export function mountMap(root: HTMLElement) {
   let map: L.Map | null = null;
   let index: Index | null = null;
   let draft: L.Marker | null = null;
+  // The group's own templates, read when the template step opens, and what
+  // each template's form held before the viewer went back to the list.
+  let customTemplates: Template[] = [];
+  let templatesLoading = false;
+  let templatesFailed = false;
+  const templateDrafts: Record<string, FieldValues> = {};
   const markers = L.layerGroup();
   const bandLayer = L.layerGroup();
   const areaLayer = L.layerGroup();
@@ -1169,7 +1205,15 @@ export function mountMap(root: HTMLElement) {
 
   // --- Adding a place ---
 
-  const startAdding = () =>
+  const resetAdding = () => {
+    customTemplates = [];
+    templatesLoading = false;
+    templatesFailed = false;
+    for (const key of Object.keys(templateDrafts)) delete templateDrafts[key];
+  };
+
+  const startAdding = () => {
+    resetAdding();
     set({
       adding: { step: 'aim' },
       panel: null,
@@ -1179,20 +1223,18 @@ export function mountMap(root: HTMLElement) {
       here: null,
       legendForm: null,
     });
+  };
 
   const cancelAdding = () => {
+    resetAdding();
     draft?.remove();
     draft = null;
     set({ adding: null });
   };
 
-  // The kind a new place gets: a chat, the first of Potok's "Create sub-group"
-  // menu, as the viewer picks only its pin; `createPlace` takes no place
-  // without a kind.
-  const placeKind = (): string => {
-    const kinds = state.config?.place_kinds ?? [];
-    return kinds.some((kind) => kind.key === 'chat') ? 'chat' : (kinds[0]?.key ?? 'chat');
-  };
+  // The kind a new place gets: a page, whose description opens first, so the
+  // template's text is what the place shows; a chat where Potok has no pages.
+  const placeKind = (): string => newPlaceKind(state.config?.place_kinds ?? []);
 
   // A new place's pin as it will show: the icon, with the kind's mark.
   const newPlaceLook = (pin: string) => lookOf({ kind: placeKind(), pin, picture_url: null }, pins());
@@ -1222,40 +1264,30 @@ export function mountMap(root: HTMLElement) {
     set({ adding });
   };
 
-  const createPlace = async (event: Event) => {
-    event.preventDefault();
+  const baseOf = (adding: AddingBase): AddingBase => ({
+    lat: adding.lat,
+    lng: adding.lng,
+    name: adding.name,
+    pin: adding.pin,
+  });
+
+  const updateFill = (patch: Partial<Extract<Adding, { step: 'fill' }>>) => {
     const adding = state.adding;
-    if (adding?.step !== 'form' || adding.saving) return;
+    if (adding?.step !== 'fill') return;
 
-    const name = adding.name.trim();
-    if (name === '') {
-      updateForm({ error: t('nameNeeded') });
-      return;
-    }
+    set({ adding: { ...adding, ...patch } });
+  };
 
+  // The name and the pin, both needed before a place can be made.
+  const detailsProblem = (adding: AddingBase): string | null => {
+    if (adding.name.trim() === '') return t('nameNeeded');
     // A Potok that sends no icons takes the place with its kind's pin.
-    if (adding.pin === null && pins().icons.length > 0) {
-      updateForm({ error: t('pinNeeded') });
-      return;
-    }
+    if (adding.pin === null && pins().icons.length > 0) return t('pinNeeded');
+    return null;
+  };
 
-    updateForm({ saving: true, error: null });
-    const reply = await potok
-      .createPlace({
-        name,
-        kind: placeKind(),
-        lat: round6(adding.lat),
-        lng: round6(adding.lng),
-        ...(adding.pin ? { pin: adding.pin } : {}),
-      })
-      .catch(() => null);
-
-    if (!reply || !reply.ok) {
-      const message = reply && !reply.ok ? reply.message : undefined;
-      updateForm({ saving: false, error: message || t('createFailed') });
-      return;
-    }
-
+  const finishCreate = (place: PotokPlace) => {
+    resetAdding();
     draft?.remove();
     draft = null;
 
@@ -1263,13 +1295,312 @@ export function mountMap(root: HTMLElement) {
     if (state.mode === 'view') {
       state = { ...state, adding: null };
       void readView({ extent: true, counts: true });
-      void select(reply.place);
+      void select(place);
       return;
     }
 
-    state = { ...state, adding: null, places: [...state.places.filter((p) => p.id !== reply.place.id), reply.place] };
+    state = { ...state, adding: null, places: [...state.places.filter((p) => p.id !== place.id), place] };
     rebuild();
-    void select(reply.place);
+    void select(place);
+  };
+
+  const createPlaceRequest = (
+    base: AddingBase,
+    described: { description: string; descriptionFormat: PotokContentFormat } | null,
+  ) =>
+    potok
+      .createPlace({
+        name: base.name.trim(),
+        kind: placeKind(),
+        lat: round6(base.lat),
+        lng: round6(base.lng),
+        ...(base.pin ? { pin: base.pin } : {}),
+        ...(described ? { description: described.description, descriptionFormat: described.descriptionFormat } : {}),
+      })
+      .catch(() => null);
+
+  const loadCustomTemplates = async () => {
+    const reply = await potok.listTemplates().catch(() => null);
+
+    templatesLoading = false;
+    templatesFailed = !reply || !reply.ok;
+    customTemplates = reply && reply.ok ? reply.templates.map(customTemplate) : [];
+
+    const adding = state.adding;
+    if (adding?.step === 'template') set({ adding: { ...adding } });
+  };
+
+  // The first step's button: on to the templates, or straight to making the
+  // place on a Potok that takes no description.
+  const submitDetails = async (event: Event) => {
+    event.preventDefault();
+    const adding = state.adding;
+    if (adding?.step !== 'form' || adding.saving) return;
+
+    const problem = detailsProblem(adding);
+    if (problem) {
+      updateForm({ error: problem });
+      return;
+    }
+
+    const base = baseOf(adding);
+
+    if (state.config?.can_describe_places) {
+      resetAdding();
+      templatesLoading = true;
+      set({ adding: { step: 'template', ...base, error: null } });
+      void loadCustomTemplates();
+      return;
+    }
+
+    updateForm({ saving: true, error: null });
+    const reply = await createPlaceRequest(base, null);
+
+    if (!reply || !reply.ok) {
+      const message = reply && !reply.ok ? reply.message : undefined;
+      updateForm({ saving: false, error: message || t('createFailed') });
+      return;
+    }
+
+    finishCreate(reply.place);
+  };
+
+  const chooseTemplate = (template: Template) => {
+    const adding = state.adding;
+    if (adding?.step !== 'template') return;
+
+    set({
+      adding: {
+        step: 'fill',
+        ...baseOf(adding),
+        template,
+        values: templateDrafts[template.id] ?? emptyValues(template),
+        saving: false,
+        uploading: 0,
+        error: null,
+      },
+    });
+  };
+
+  const backToForm = () => {
+    const adding = state.adding;
+    if (!adding || adding.step === 'aim' || adding.step === 'form') return;
+    if (adding.step === 'fill' && adding.saving) return;
+
+    if (adding.step === 'fill') templateDrafts[adding.template.id] = adding.values;
+
+    set({ adding: { step: 'form', ...baseOf(adding), saving: false, error: null } });
+  };
+
+  const backToTemplates = () => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill' || adding.saving) return;
+
+    templateDrafts[adding.template.id] = adding.values;
+    set({ adding: { step: 'template', ...baseOf(adding), error: null } });
+  };
+
+  // --- The template's form ---
+
+  const setFillError = (error: string | null) => updateFill({ error });
+
+  const setFillValue = (key: string, value: string) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const values = { ...adding.values, [key]: value };
+    templateDrafts[adding.template.id] = values;
+    set({ adding: { ...adding, values, error: null } });
+  };
+
+  const listValue = (adding: Extract<Adding, { step: 'fill' }>, key: string): string[] => {
+    const value = adding.values[key];
+    return Array.isArray(value) ? [...value] : [];
+  };
+
+  const setFillList = (key: string, list: string[]) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const values = { ...adding.values, [key]: list };
+    templateDrafts[adding.template.id] = values;
+    set({ adding: { ...adding, values, error: null } });
+  };
+
+  const setItem = (field: TemplateField, index: number, value: string) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const items = listValue(adding, field.key);
+    items[index] = value;
+    setFillList(field.key, items);
+  };
+
+  const addItem = (field: TemplateField) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const items = listValue(adding, field.key);
+    if (items.length >= (field.max ?? MAX_CUSTOM_ITEMS)) return;
+    setFillList(field.key, [...items, '']);
+  };
+
+  const removeItem = (field: TemplateField, index: number) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const items = listValue(adding, field.key);
+    items.splice(index, 1);
+    setFillList(field.key, items);
+  };
+
+  const pictureValues = (adding: Extract<Adding, { step: 'fill' }>, field: TemplateField) => {
+    const key = field.captions ?? `${field.key}_captions`;
+    return {
+      key,
+      pictures: listValue(adding, field.key),
+      captions: listValue(adding, key),
+    };
+  };
+
+  const setPicture = (
+    field: TemplateField,
+    index: number,
+    patch: { address?: string; caption?: string },
+  ) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const { key, pictures, captions } = pictureValues(adding, field);
+    if (patch.address !== undefined) pictures[index] = patch.address;
+    if (patch.caption !== undefined) captions[index] = patch.caption;
+
+    const values = { ...adding.values, [field.key]: pictures, [key]: captions };
+    templateDrafts[adding.template.id] = values;
+    set({ adding: { ...adding, values, error: null } });
+  };
+
+  const addPicture = (field: TemplateField) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const { key, pictures, captions } = pictureValues(adding, field);
+    if (pictures.length >= (field.max ?? MAX_PICTURES)) return;
+
+    pictures.push('');
+    captions.push('');
+
+    const values = { ...adding.values, [field.key]: pictures, [key]: captions };
+    templateDrafts[adding.template.id] = values;
+    set({ adding: { ...adding, values, error: null } });
+  };
+
+  const removePicture = (field: TemplateField, index: number) => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    const { key, pictures, captions } = pictureValues(adding, field);
+    pictures.splice(index, 1);
+    captions.splice(index, 1);
+
+    const values = { ...adding.values, [field.key]: pictures, [key]: captions };
+    templateDrafts[adding.template.id] = values;
+    set({ adding: { ...adding, values, error: null } });
+  };
+
+  const beginUpload = (): boolean => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return false;
+
+    updateFill({ uploading: adding.uploading + 1, error: null });
+    return true;
+  };
+
+  const endUpload = () => {
+    const adding = state.adding;
+    if (adding?.step !== 'fill') return;
+
+    updateFill({ uploading: Math.max(0, adding.uploading - 1) });
+  };
+
+  const uploadFor = async (field: TemplateField, file: File, index: number) => {
+    if (!beginUpload()) return;
+
+    try {
+      if (field.kind === 'video') {
+        const reply = await potok.uploadMedia(file).catch(() => null);
+        if (reply?.ok && reply.file.url) setFillValue(field.key, reply.file.url);
+        else setFillError(reply && !reply.ok ? reply.message || t('videoFailed') : t('videoFailed'));
+        return;
+      }
+
+      const shrunk = await shrinkImage(file);
+      if (!shrunk) {
+        setFillError(t('imageUnreadable'));
+        return;
+      }
+
+      const reply = await potok.uploadImage(shrunk).catch(() => null);
+      if (reply?.ok && reply.file.url) {
+        if (field.kind === 'pictures') setPicture(field, index, { address: reply.file.url });
+        else setFillValue(field.key, reply.file.url);
+      } else {
+        setFillError(reply && !reply.ok ? reply.message || t('uploadFailed') : t('uploadFailed'));
+      }
+    } finally {
+      endUpload();
+    }
+  };
+
+  const onFilePicked = (event: Event, field: TemplateField, index = 0) => {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) void uploadFor(field, file, index);
+  };
+
+  const submitFill = async (event: Event) => {
+    event.preventDefault();
+    const adding = state.adding;
+    if (adding?.step !== 'fill' || adding.saving || adding.uploading > 0) return;
+
+    const missing = missingFields(adding.template, adding.values);
+    if (missing.length > 0) {
+      updateFill({ error: t('templateMissing', { fields: missing.join(', ') }) });
+      return;
+    }
+
+    updateFill({ saving: true, error: null });
+    const values = cleanedValues(adding.template, adding.values);
+
+    let described: { description: string; descriptionFormat: PotokContentFormat };
+    if (adding.template.builtIn) {
+      described = encodeBuiltIn(adding.template, values, t);
+    } else {
+      const reply = await potok.renderTemplate(adding.template.id, values).catch(() => null);
+
+      if (!reply || !reply.ok) {
+        const message = reply && !reply.ok ? reply.message : undefined;
+        updateFill({ saving: false, error: message || t('templateFailed') });
+        return;
+      }
+
+      if (reply.missing.length > 0) {
+        updateFill({ saving: false, error: t('templateMissing', { fields: reply.missing.join(', ') }) });
+        return;
+      }
+
+      described = { description: reply.description, descriptionFormat: 'html' };
+    }
+
+    const place = await createPlaceRequest(adding, described);
+    if (!place || !place.ok) {
+      const message = place && !place.ok ? place.message : undefined;
+      updateFill({ saving: false, error: message || t('createFailed') });
+      return;
+    }
+
+    finishCreate(place.place);
   };
 
   // --- The starting view and the legend, for editors ---
@@ -1442,6 +1773,8 @@ export function mountMap(root: HTMLElement) {
       ${state.here && !state.adding && !state.panel ? hereCard(state.here) : nothing}
       ${state.adding?.step === 'aim' ? aimCard() : nothing}
       ${state.adding?.step === 'form' ? placeForm(state.adding) : nothing}
+      ${state.adding?.step === 'template' ? templateSheet(state.adding) : nothing}
+      ${state.adding?.step === 'fill' ? fillSheet(state.adding) : nothing}
       ${state.legendForm && !state.adding ? legendSheet(state.legendForm, pinChoices) : nothing}
       ${config.can_create_places && !state.adding && !state.panel && !state.here && !state.legendForm
         ? html`<div class="pm-bottom">
@@ -1796,7 +2129,7 @@ export function mountMap(root: HTMLElement) {
                     .checked=${adding.pin === pin.key}
                     @change=${() => updateForm({ pin: pin.key, error: null })}
                   />
-                  <span class="pm-pin-choice-pin">${unsafeSVG(pinSvg(newPlaceLook(pin.key), pins(), { size: 34 }))}</span>
+                  <span class="pm-pin-choice-pin">${unsafeSVG(pinSvg(newPlaceLook(pin.key), pins(), { size: 40 }))}</span>
                   <span class="pm-pin-choice-name">${legend[pin.key] ?? pin.title}</span>
                 </label>`,
               )}
@@ -1806,8 +2139,11 @@ export function mountMap(root: HTMLElement) {
     </div>`;
   };
 
-  const placeForm = (adding: Extract<Adding, { step: 'form' }>) => html`
-    <form class="pm-sheet pm-place-form" @submit=${createPlace} novalidate>
+  const placeForm = (adding: Extract<Adding, { step: 'form' }>) => {
+    const described = state.config?.can_describe_places === true;
+
+    return html`
+    <form class="pm-sheet pm-place-form" @submit=${submitDetails} novalidate>
       <h2 class="font-semibold">${t('newPlace')}</h2>
       <label class="flex flex-col gap-1 text-sm">
         <span class="font-medium">${t('name')}</span>
@@ -1826,12 +2162,278 @@ export function mountMap(root: HTMLElement) {
       ${adding.error ? html`<p class="text-sm text-error" role="alert">${adding.error}</p>` : nothing}
       <div class="flex justify-end gap-2">
         <button type="button" class="pm-pill" @click=${cancelAdding}>${t('cancel')}</button>
-        <button type="submit" id="pm-create" class="pm-pill pm-pill-primary" ?disabled=${adding.saving}>
-          ${icon('check', 'size-4')} ${adding.saving ? t('creating') : t('create')}
+        <button
+          type="submit"
+          id=${described ? 'pm-next' : 'pm-create'}
+          class="pm-pill pm-pill-primary"
+          ?disabled=${adding.saving}
+        >
+          ${described ? nothing : icon('check', 'size-4')}
+          ${adding.saving ? t('creating') : described ? t('next') : t('create')}
         </button>
       </div>
     </form>
   `;
+  };
+
+  const templateCard = (template: Template) => html`
+    <button type="button" class="pm-template-card" @click=${() => chooseTemplate(template)}>
+      <span class="pm-template-name">${template.name}</span>
+      <span class="pm-template-purpose">${template.purpose}</span>
+      ${!template.builtIn && template.owner
+        ? html`<span class="pm-template-owner">${t('templateOwner', { group: template.owner })}</span>`
+        : nothing}
+    </button>`;
+
+  // The descriptions a new place can be written from: the ten built-in ones,
+  // then the group's own, read from Potok when this step opens.
+  const templateSheet = (adding: Extract<Adding, { step: 'template' }>) => html`
+    <div class="pm-sheet pm-place-form pm-template-sheet">
+      <h2 class="font-semibold">${t('descriptionTemplate')}</h2>
+      <div class="pm-template-scroll">
+        ${builtIn.map(templateCard)}
+        ${customTemplates.length > 0
+          ? html`<p class="pm-pin-section">${t('templatesGroup')}</p>${customTemplates.map(templateCard)}`
+          : nothing}
+        ${templatesLoading ? html`<p class="pm-panel-note">${t('templatesLoading')}</p>` : nothing}
+        ${templatesFailed ? html`<p class="text-sm text-error" role="alert">${t('templatesFailed')}</p>` : nothing}
+      </div>
+      ${adding.error ? html`<p class="text-sm text-error" role="alert">${adding.error}</p>` : nothing}
+      <div class="flex justify-between gap-2">
+        <button type="button" class="pm-pill" @click=${backToForm}>${t('back')}</button>
+        <button type="button" class="pm-pill" @click=${cancelAdding}>${t('cancel')}</button>
+      </div>
+    </div>
+  `;
+
+  const fieldLabel = (field: TemplateField) => html`<span class="pm-field-label"
+    >${field.label}${field.required
+      ? html`<span class="pm-field-req" aria-hidden="true"> *</span>`
+      : nothing}</span
+  >`;
+
+  const fieldHint = (field: TemplateField) =>
+    field.hint ? html`<span class="pm-field-hint">${field.hint}</span>` : nothing;
+
+  const onText = (field: TemplateField) => (event: Event) =>
+    setFillValue(field.key, (event.target as HTMLInputElement).value);
+
+  const uploadButton = (
+    field: TemplateField,
+    adding: Extract<Adding, { step: 'fill' }>,
+    index?: number,
+  ) => {
+    if (state.config?.can_upload_place_media !== true) return nothing;
+
+    const busy = adding.uploading > 0;
+
+    return html`<label class="pm-pill pm-pill-small pm-upload">
+      ${busy ? t('uploading') : field.kind === 'video' ? t('uploadVideo') : t('uploadPicture')}
+      <input
+        type="file"
+        class="sr-only"
+        accept=${field.kind === 'video' ? 'video/*' : 'image/*'}
+        ?disabled=${adding.saving || busy}
+        @change=${(event: Event) => onFilePicked(event, field, index ?? 0)}
+      />
+    </label>`;
+  };
+
+  const fillSheet = (adding: Extract<Adding, { step: 'fill' }>) => html`
+    <form class="pm-sheet pm-place-form pm-fill-sheet" @submit=${submitFill} novalidate>
+      <div>
+        <h2 class="font-semibold">${adding.template.name}</h2>
+        <p class="text-xs opacity-70">${adding.template.purpose}</p>
+      </div>
+      <div class="pm-template-form">
+        ${adding.template.fields.map((field) => templateField(field, adding))}
+      </div>
+      ${adding.error ? html`<p class="text-sm text-error" role="alert">${adding.error}</p>` : nothing}
+      <div class="flex justify-between gap-2">
+        <button type="button" class="pm-pill" @click=${backToTemplates}>${t('back')}</button>
+        <div class="flex gap-2">
+          <button type="button" class="pm-pill" @click=${cancelAdding}>${t('cancel')}</button>
+          <button
+            type="submit"
+            id="pm-create"
+            class="pm-pill pm-pill-primary"
+            ?disabled=${adding.saving || adding.uploading > 0}
+          >
+            ${icon('check', 'size-4')} ${adding.saving ? t('creating') : t('create')}
+          </button>
+        </div>
+      </div>
+    </form>
+  `;
+
+  const templateField = (field: TemplateField, adding: Extract<Adding, { step: 'fill' }>) => {
+    const value = adding.values[field.key];
+    const text = typeof value === 'string' ? value : '';
+    const hint = fieldHint(field);
+
+    if (field.kind === 'textarea') {
+      return html`<label class="pm-field">
+        ${fieldLabel(field)}
+        <textarea
+          class="pm-input"
+          rows="3"
+          placeholder=${field.placeholder ?? ''}
+          .value=${text}
+          ?disabled=${adding.saving}
+          @input=${onText(field)}
+        ></textarea>
+        ${hint}
+      </label>`;
+    }
+
+    if (field.kind === 'choice' || field.kind === 'level') {
+      return html`<label class="pm-field">
+        ${fieldLabel(field)}
+        <select
+          class="pm-input"
+          .value=${text}
+          ?disabled=${adding.saving}
+          @change=${(event: Event) =>
+            setFillValue(field.key, (event.target as HTMLSelectElement).value)}
+        >
+          ${(field.options ?? []).map(
+            (option) => html`<option value=${option.value} ?selected=${option.value === text}>${option.label}</option>`,
+          )}
+        </select>
+        ${hint}
+      </label>`;
+    }
+
+    if (field.kind === 'items') {
+      const items = listValue(adding, field.key);
+      const rows = items.length > 0 ? items : [''];
+
+      return html`<div class="pm-field" role="group" aria-label=${field.label}>
+        ${fieldLabel(field)}
+        ${rows.map(
+          (item, index) => html`<div class="pm-field-row">
+            <input
+              class="pm-input min-w-0 flex-1"
+              type="text"
+              .value=${item}
+              ?disabled=${adding.saving}
+              @input=${(event: Event) => setItem(field, index, (event.target as HTMLInputElement).value)}
+            />
+            ${rows.length > 1
+              ? html`<button
+                  type="button"
+                  class="pm-icon-btn"
+                  aria-label=${t('removeItem', { n: index + 1 })}
+                  title=${t('removeItem', { n: index + 1 })}
+                  ?disabled=${adding.saving}
+                  @click=${() => removeItem(field, index)}
+                >
+                  ${icon('close', 'size-4')}
+                </button>`
+              : nothing}
+          </div>`,
+        )}
+        <button
+          type="button"
+          class="pm-pill pm-pill-small self-start"
+          ?disabled=${adding.saving || rows.length >= (field.max ?? MAX_CUSTOM_ITEMS)}
+          @click=${() => addItem(field)}
+        >
+          ${icon('plus', 'size-4')} ${t('addItem')}
+        </button>
+        ${hint}
+      </div>`;
+    }
+
+    if (field.kind === 'pictures') {
+      const pictures = listValue(adding, field.key);
+      const captions = listValue(adding, field.captions ?? `${field.key}_captions`);
+
+      return html`<div class="pm-field">
+        ${fieldLabel(field)}
+        ${pictures.map(
+          (picture, index) => html`<div class="pm-picture-row">
+            <input
+              class="pm-input"
+              type="url"
+              inputmode="url"
+              placeholder=${t('pictureAddress')}
+              .value=${picture}
+              ?disabled=${adding.saving}
+              @input=${(event: Event) =>
+                setPicture(field, index, { address: (event.target as HTMLInputElement).value })}
+            />
+            <input
+              class="pm-input"
+              type="text"
+              placeholder=${t('pictureCaption')}
+              .value=${captions[index] ?? ''}
+              ?disabled=${adding.saving}
+              @input=${(event: Event) =>
+                setPicture(field, index, { caption: (event.target as HTMLInputElement).value })}
+            />
+            <div class="pm-picture-actions">
+              ${uploadButton(field, adding, index)}
+              <button
+                type="button"
+                class="pm-icon-btn"
+                aria-label=${t('removePicture', { n: index + 1 })}
+                title=${t('removePicture', { n: index + 1 })}
+                ?disabled=${adding.saving}
+                @click=${() => removePicture(field, index)}
+              >
+                ${icon('close', 'size-4')}
+              </button>
+            </div>
+          </div>`,
+        )}
+        <button
+          type="button"
+          class="pm-pill pm-pill-small self-start"
+          ?disabled=${adding.saving || pictures.length >= (field.max ?? MAX_PICTURES)}
+          @click=${() => addPicture(field)}
+        >
+          ${icon('plus', 'size-4')} ${t('addPicture')}
+        </button>
+        ${hint}
+      </div>`;
+    }
+
+    if (field.kind === 'image' || field.kind === 'video') {
+      return html`<div class="pm-field">
+        ${fieldLabel(field)}
+        <div class="pm-media-row">
+          <input
+            class="pm-input min-w-0 flex-1"
+            type="url"
+            inputmode="url"
+            placeholder="https://"
+            .value=${text}
+            ?disabled=${adding.saving}
+            @input=${onText(field)}
+          />
+          ${uploadButton(field, adding)}
+        </div>
+        ${hint}
+      </div>`;
+    }
+
+    const type = field.kind === 'url' ? 'url' : field.kind === 'date' ? 'date' : field.kind === 'time' ? 'time' : 'text';
+
+    return html`<label class="pm-field">
+      ${fieldLabel(field)}
+      <input
+        class="pm-input"
+        type=${type}
+        inputmode=${type === 'url' ? 'url' : nothing}
+        placeholder=${field.placeholder ?? ''}
+        .value=${text}
+        ?disabled=${adding.saving}
+        @input=${onText(field)}
+      />
+      ${hint}
+    </label>`;
+  };
 
   function draw() {
     render(view(), overlay);
@@ -1904,4 +2506,61 @@ function round6(value: number): number {
 
 function round5(value: number): number {
   return Math.round(value * 1e5) / 1e5;
+}
+
+const IMAGE_MAX_SIDE = 1080;
+const IMAGE_QUALITIES = [0.82, 0.7, 0.55, 0.4];
+
+async function loadImage(file: File): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(file);
+
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// A picture from a device, smaller and as JPEG, under 1 MB, as FeedCreator and
+// Potok send one (the frame's upload takes it, and the page gets its address).
+async function shrinkImage(file: File): Promise<File | null> {
+  try {
+    const source = 'createImageBitmap' in window ? await createImageBitmap(file) : await loadImage(file);
+    const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(source.width, source.height));
+    const width = Math.round(source.width * scale);
+    const height = Math.round(source.height * scale);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+
+    const context = canvas.getContext('2d');
+    if (!context) {
+      if ('close' in source) (source as ImageBitmap).close();
+      return null;
+    }
+
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(source, 0, 0, width, height);
+    if ('close' in source) (source as ImageBitmap).close();
+
+    for (const quality of IMAGE_QUALITIES) {
+      const data = canvas.toDataURL('image/jpeg', quality);
+      if (data.length > 1_000_000) continue;
+
+      const binary = atob(data.slice(data.indexOf(',') + 1));
+      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      return new File([bytes], `${file.name.replace(/\.[^.]*$/, '') || 'slika'}.jpg`, {
+        type: 'image/jpeg',
+      });
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
 }

@@ -294,6 +294,23 @@ function sectionOf(tone: string): PinSectionKey {
  * first, as a new place on a map is most often one; the other sections and
  * the icons in each keep the catalogue's order.
  */
+/** The kinds a new place can get, in Potok's order. */
+export type PlaceKind = PotokMapConfig['place_kinds'][number];
+
+/**
+ * The kind a new place gets: a page, whose description opens first, so the
+ * template's text is what the place shows. A Potok without pages gives a chat,
+ * and one without either the first kind it offers.
+ */
+export function newPlaceKind(kinds: PlaceKind[]): string {
+  return (
+    kinds.find((kind) => kind.key === 'page')?.key ??
+    kinds.find((kind) => kind.key === 'chat')?.key ??
+    kinds[0]?.key ??
+    'chat'
+  );
+}
+
 export function pinSections(icons: PotokPinLook[]): PinSection[] {
   const sections = new Map<PinSectionKey, PotokPinLook[]>([['reports', []]]);
 

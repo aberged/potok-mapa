@@ -13,6 +13,7 @@ import {
   legendOf,
   lookOf,
   mergeMarkers,
+  newPlaceKind,
   ofKind,
   pinCounts,
   pinKeyOf,
@@ -105,6 +106,27 @@ describe('a pin', () => {
     const svg = pinSvg(lookOf(place(1, 44, 20, 'chat', 'shop'), pins), pins, { locked: true });
     expect(svg).toContain('<g data-pin-lock><circle cx="5.5"');
     expect(svg).toContain('<g data-pin-mark><circle cx="26.5"');
+  });
+});
+
+describe('a new place', () => {
+  it('is a page, a chat where there is no page, or the first kind Potok offers', () => {
+    expect(
+      newPlaceKind([
+        { key: 'chat', title: 'Chat' },
+        { key: 'page', title: 'Stranica' },
+      ]),
+    ).toBe('page');
+
+    expect(
+      newPlaceKind([
+        { key: 'chat', title: 'Chat' },
+        { key: 'folder', title: 'Folder' },
+      ]),
+    ).toBe('chat');
+
+    expect(newPlaceKind([{ key: 'folder', title: 'Folder' }])).toBe('folder');
+    expect(newPlaceKind([])).toBe('chat');
   });
 });
 

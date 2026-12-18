@@ -314,6 +314,8 @@ export function seedDevMap() {
   const config: Partial<PotokMapConfig> = {
     ...(catalogue as Pick<PotokMapConfig, 'pins' | 'place_kinds'>),
     can_create_places: !guest,
+    can_describe_places: !guest,
+    can_upload_place_media: !guest,
     can_edit_view: !guest,
   };
 

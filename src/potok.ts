@@ -14,6 +14,15 @@
 // its config (`getConfig`, `saveConfig`): who writes, who reads everything and
 // who only their own. Those come only through the calls that name a
 // collection, and never through `onNewValue`.
+//
+// Which other groups an app gets depends on whose app it is. One of Potok's
+// builds gets what its viewer sees. Any other app gets a public group, and a
+// closed one only when the viewer sees it and so does everyone who may edit
+// the app's group: whoever writes an app can send on what it gets. Any other
+// group is `not_found` and in no list or count. That is what "the viewer sees"
+// means below. A closed group the app made itself it keeps until the page is
+// left; a draft shared by roles (`inheritRoleKeys`) has to name all the roles
+// that may edit, "admin" too.
 
 export type PotokContentFormat = "markdown" | "html";
 
@@ -31,16 +40,18 @@ export type PotokError = {
     | "invalid_group"
     /** `createPlace`: a name, kind, place or pin it does not take. */
     | "invalid_place"
-    /** `showGroup` from inside what `showGroup` opened. */
+    /** Not where the app runs: `showGroup` from inside what `showGroup` opened, the live room in a sheet over a map, `openLogin` but for a guest. */
     | "unavailable"
     | "invalid_emoji"
     | "invalid_date"
-    /** The viewer closed the picker of `pickEmoji`. */
+    /** The viewer closed the picker of `pickEmoji`, or did not confirm the decision of `completeTask`. */
     | "cancelled"
+    /** `completeTask`: another decision is still open for the viewer to confirm. */
+    | "busy"
     | "unknown_method"
     /** The call came from an app that is no longer on screen. */
     | "stale_app"
-    /** No such sub-group or group, or the viewer cannot see it. */
+    /** No such sub-group or group, the viewer cannot see it, or an editor of the app cannot. */
     | "not_found"
     | "preview"
     | "disconnected"
@@ -50,6 +61,7 @@ export type PotokError = {
     | "already_answered"
     /** The scores are out, so the value no longer changes. */
     | "released"
+    /** A value over 64 KB as JSON, the config over 512 KB. */
     | "too_large"
     | "invalid_collection"
     /** `saveConfig`: rules that cannot hold; `reason` says which. */
@@ -66,13 +78,88 @@ export type PotokError = {
     | "invalid_match"
     /** `aggregateValues`: a bad key, path or too many fields. */
     | "invalid_aggregate"
-    /** A count or sum took over 5 seconds; a map's view took over 4. */
-    | "timeout";
+    /** A count, a sum or a filtered page of values took over 5 seconds; a map's view took over 4. */
+    | "timeout"
+    /** `saveConfig`: the graph of a collection's process cannot hold; `collection`, `path` and `reason` say where. */
+    | "invalid_process"
+    /** `completeTask`: the run no longer waits on that task. */
+    | "not_waiting"
+    /** `completeTask`: an outcome the task does not have. */
+    | "invalid_outcome"
+    /** `completeTask`: the rule's process was taken away. */
+    | "process_inactive"
+    /** `setPersonal`, `saveEvent` and the rest: a key is 1 to 64 letters, digits and `_ . : -`. */
+    | "invalid_key"
+    /** `saveEvent`: what the event refused; `fields` names it. */
+    | "invalid_event"
+    /** `setPersonal`: the value is over 16 KB as JSON. */
+    | "too_big"
+    /** `setPersonal`: the app keeps 100 keys for this person already. */
+    | "too_many_keys"
+    /** `retryProcess`: the instance has not failed. */
+    | "not_failed"
+    /** `cancelProcess`: the instance has ended already. */
+    | "not_running"
+    /** `openProcessForm`, `openProcessStart`: in a sheet over another page (`showGroup`). */
+    | "not_here";
   message?: string;
+  /** `invalid_rules`: which rule cannot hold; `invalid_process`: why, such as `no_flow` or `unknown_role`. */
   reason?: string;
   current?: unknown;
+  /** `invalid_process`: the collection whose rule it is. */
+  collection?: string;
+  /** `invalid_process`: where, counted from the rule, such as `process.graph.nodes.3.outcomes`. */
+  path?: string;
   /** `createChildren`: the position of the child that failed; nothing was saved. */
   index?: number;
+  /** `invalid_event`: what the event refused, by the names `saveEvent` takes (`title`, `starts_at`, `ends_at`, `point`, `place`, `description`, `reminders`). */
+  fields?: string[];
+};
+
+/** Minutes before an event's start that a reminder may come. */
+export type PotokReminderMinutes = 0 | 5 | 15 | 30 | 60 | 120 | 1440 | 2880 | 10080;
+
+/**
+ * An event the app keeps in its group's calendar (`saveEvent`), the whole of it
+ * every time: what is left out is cleared.
+ */
+export type PotokEventAttrs = {
+  title: string;
+  /** ISO 8601 moment, read in the zone of the viewer's page, which a new event keeps. */
+  startsAt: string;
+  /** ISO 8601 moment, not before the start; without it the event lasts an hour. A deadline ends when it starts. */
+  endsAt?: string | null;
+  /** The place in words, at most 300 characters. */
+  place?: string | null;
+  /** The place on a map, in degrees. */
+  point?: { lat: number; lng: number } | null;
+  /** Markdown, at most 5000 characters. */
+  description?: string | null;
+  /** The organizer's reminders, for every member who has not picked their own; `[]` for none. At most 5. */
+  reminders?: PotokReminderMinutes[] | null;
+};
+
+export type PotokSaveEventReply = {
+  ok: true;
+  /** The event's id in Potok (`event_id`, as `id` belongs to the call). */
+  event_id: number;
+  /** False when the key had an event already, which is now changed (and back, if it was cancelled). */
+  created: boolean;
+};
+
+/** Someone in the app's live room (`joinLive`, `onPresence`): one row per profile, however many pages they have open. */
+export type PotokLiveProfile = {
+  profile_id: number;
+  username: string;
+  profile_picture_url: string;
+};
+
+/** What another page sent to the app's live room (`onBroadcast`); nothing of it is stored. */
+export type PotokLiveMessage<T extends object = PotokData> = {
+  data: T;
+  /** The sender's profile, set by Potok: a page cannot send in someone else's name. */
+  profile_id: number;
+  username: string;
 };
 
 /** A data value, as returned by insert and sent to new value listeners. */
@@ -207,6 +294,119 @@ export type PotokRule = {
     released?: boolean;
     show?: { missed?: boolean; correct?: boolean; points?: boolean };
   } | null;
+  /** Runs a process for every new value of the collection. */
+  process?: PotokRuleProcess | null;
+};
+
+/**
+ * A rule's process. Its first save gives it a profile of its own called
+ * `name` (at most 60 characters), which joins the app's group with what
+ * `everyone` holds there and signs what the process does; the editor who
+ * saved it owns it. Without `graph` it starts nothing. Taking it out of the
+ * rule cancels its instances that run or wait.
+ */
+export type PotokRuleProcess = { name: string; graph?: PotokProcessGraph };
+
+/**
+ * What a process does, elements named as in BPMN; an instance stands on one
+ * element at a time. Saved only when an instance can finish it: one start,
+ * every element reachable from it and able to reach an end, a flow for every
+ * outcome, role keys the group has.
+ */
+export type PotokProcessGraph = { nodes: PotokProcessNode[]; flows: PotokProcessFlow[] };
+
+/**
+ * An element. Ids are lowercase letters, digits, `-` and `_`, from a letter,
+ * at most 40; `label` (at most 60) names it on a drawing and where an
+ * instance waits or stopped. Texts and names may hold fields of the value,
+ * as `{{title}}` or `{{a.q1}}`, and a task's decision, as `{{task_id.outcome}}`.
+ * Durations are ISO 8601 (`PT30M`, `PT1H`, `P3D`, `P1W`), from a minute to a year.
+ */
+export type PotokProcessNode = { id: string; label?: string } & (
+  /** A gateway takes the first flow whose `condition` holds, else its `default` flow. */
+  | { type: "startEvent" | "endEvent" | "exclusiveGateway" }
+  /** Writes `text` into the app's group (`in: "app"`, the default) or a sub-group an element of the instance made (`in`: its id); needs `post_values`. */
+  | { type: "serviceTask"; action: "message"; text: string; in?: string }
+  /**
+   * Makes a sub-group called `name`; `admins` are role keys, "owner" and "triggered_by" (the last two by default); needs `create_subgroups`.
+   * With `inherits` it inherits the members of the app's group, all of them or, with `inherit_roles`, only the holders of those roles.
+   */
+  | {
+      type: "serviceTask";
+      action: "subgroup";
+      name: string;
+      admins?: string[];
+      inherits?: boolean;
+      inherit_roles?: PotokRoleKey[];
+    }
+  /** Sends `text` (at most 240 characters) to the people of `role`, as a mention of the role would; needs `mention_roles`. */
+  | { type: "serviceTask"; action: "push"; role: PotokRoleKey; text: string }
+  /** Waits for someone holding `role` to pick one of `outcomes` (at most 10), until an optional `deadline`. */
+  | { type: "userTask"; role: PotokRoleKey; outcomes: string[]; deadline?: string }
+  | { type: "timer"; duration: string }
+);
+
+/**
+ * A flow `from` one element `to` another: plain, or with one of the rest. A
+ * task leaves by each `outcome` and, with a deadline, by `deadline: true`; a
+ * gateway by a `condition` or as its `default`.
+ */
+export type PotokProcessFlow = {
+  from: string;
+  to: string;
+  outcome?: string;
+  deadline?: true;
+  condition?: PotokProcessCondition;
+  default?: true;
+};
+
+/** One field of the value compared, as numbers when both sides are numbers and as texts otherwise. */
+export type PotokProcessCondition =
+  | { field: string; op: "=" | "!=" | "<" | ">"; value: string | number | boolean }
+  | { field: string; op: "empty" };
+
+/** For editors: what a collection's process lacks. */
+export type PotokProcessWarning = {
+  /** The permissions its graph's actions need that its profile does not hold. */
+  missing: string[];
+  /** Its owner no longer edits the app. */
+  owner_left: boolean;
+};
+
+/** An instance of a process, as far as the viewer may see it. */
+export type PotokProcess = {
+  id: number;
+  /** The value it runs for; null for a run of a process drawn in Potok that has none. */
+  value_id: number | null;
+  status: "running" | "waiting" | "done" | "failed" | "cancelled";
+  /** The element it stands on. */
+  element: string;
+  /** When a timer or a task's deadline wakes it (ISO 8601). */
+  wake_at: string | null;
+  /** Where it stopped and why, once it has failed. */
+  error: { element: string; reason: string } | null;
+  /** The sub-groups it made, by the element that made them. */
+  groups: Record<string, number>;
+  /** The task it waits on; null while it runs, on a timer or once it ends. */
+  task: {
+    element: string;
+    outcomes: string[];
+    deadline_at: string | null;
+    /** The viewer holds the task's role. */
+    can_complete: boolean;
+  } | null;
+  /** Who decided what, the oldest first. */
+  log: PotokProcessLogEntry[];
+};
+
+export type PotokProcessLogEntry = {
+  at: string;
+  element: string;
+  outcome: string | null;
+  comment: string | null;
+  /** A form filled in, in a process drawn in Potok. The key does end in "?". */
+  "form?": boolean;
+  by: { id: number; username: string | null };
 };
 
 /** One check of a quiz's key, by question. */
@@ -226,6 +426,12 @@ export type PotokConfigData = PotokData & {
   secret?: PotokData & { score?: Record<string, Record<string, PotokScoreCheck>> };
   /** The groups that keep the app's files; written by Potok. */
   files?: { public?: number; private?: number };
+  /**
+   * true: whoever opens the app reads the config, outside members too (and
+   * guests where the group is open to them), as a site's menus and theme are
+   * for every visitor; `secret` still goes only to editors. A boolean only.
+   */
+  public?: boolean;
 };
 
 export type PotokConfig = {
@@ -259,6 +465,8 @@ export type PotokConfigReply = {
   ok: true;
   config: PotokConfig | null;
   caps: Record<string, PotokCaps>;
+  /** For editors, by collection: the processes that lack something. Empty for everyone else. */
+  process_warnings: Record<string, PotokProcessWarning>;
   /** The viewer edits the app. */
   manage: boolean;
   /** They may make its file groups too. */
@@ -292,6 +500,13 @@ export type PotokSummary = {
     items: Record<string, { ok?: number; bad?: number; pending?: number }>;
   } | null;
 };
+
+/** A key of the personal memory (`listPersonal`). */
+export interface PotokPersonalItem {
+  key: string;
+  value: unknown;
+  updated_at?: string;
+}
 
 /** What `aggregateValues` adds up. Keys are 1 to 64 bytes. */
 export type PotokAggregateOptions = {
@@ -333,8 +548,51 @@ export type PotokUploadedFile = {
   name: string;
   size: number;
   type: string;
-  /** Only for a picture of the app: an address anyone who sees the app opens. */
+  /** Only for a picture, video or document of the app: an address anyone who sees the app opens (a document downloads). */
   url?: string;
+};
+
+/** A field of a group's own template, as `listTemplates` gives it. */
+export type PotokTemplateField = {
+  key: string;
+  label: string;
+  kind: "text" | "textarea" | "url" | "date" | "time" | "choice" | "items" | "image" | "pictures" | "video";
+  required: boolean;
+  hint: string;
+  /** The options of a `choice`. */
+  options: string[];
+  /** For `pictures`: the key their captions go under, one for each. */
+  captions?: string;
+};
+
+/** A template of the group's own, or of a group above it, made in Potok's settings. */
+export type PotokTemplate = {
+  id: `custom:${number}`;
+  name: string;
+  purpose: string;
+  /** Goes up with every save; a description keeps the one it was made with. */
+  rev: number;
+  fields: PotokTemplateField[];
+  /** Whether it is this group's own. */
+  own: boolean;
+  /** The group it comes from, when the viewer sees it; null for the group's own. */
+  owner: string | null;
+  /** Its HTML with sample values, sanitized. */
+  thumbnail: string;
+};
+
+/** What `renderTemplate` makes of a template's fields. */
+export type PotokRenderedTemplate = {
+  ok: true;
+  /** What to save, with `descriptionFormat: "html"`. */
+  description: string;
+  /** What the post is called: its first required short text, else the template's name. */
+  name: string;
+  /** How it shows. */
+  html: string | null;
+  /** The labels of required fields still empty. */
+  missing: string[];
+  rev: number;
 };
 
 /** A change in the app's collections the viewer may see. */
@@ -343,14 +601,28 @@ export type PotokValueChange<T extends object = PotokData> =
   | { event: "deleted"; collection: string; id: number }
   | { event: "cleared"; collection: string | null }
   | { event: "regraded"; collection: string }
-  | { event: "config"; collection: "config"; id: number; revision: number };
+  | { event: "config"; collection: "config"; id: number; revision: number }
+  /** An instance of the collection's process moved; read it again with `listProcesses`. */
+  | { event: "process"; collection: string; id: number };
 
 export type PotokProfile = {
   id: number;
   username: string;
   profile_picture_url: string;
+  /** null when empty, or when the group's members may not read it. */
   description: string | null;
   description_format: PotokContentFormat;
+  /**
+   * What the profile tells about itself to the members of this group, each
+   * left out when it is not filled or not for them. `website` holds up to
+   * three links, one per line. Missing on a Potok without details.
+   */
+  details?: Partial<
+    Record<
+      "first_name" | "last_name" | "occupation" | "place" | "phone" | "email" | "website",
+      string
+    >
+  >;
   sharing: "unique" | "shared";
   inserted_at: string;
   updated_at: string;
@@ -392,10 +664,18 @@ export type PotokSubgroup = {
    * and for a guest also for a group that keeps its description from guests.
    */
   description_html: string | null;
+  /**
+   * With `brief` (and in `searchSubgroups`): the text of the group's card, as
+   * plain text of at most 200 characters, in place of `description_html`;
+   * null otherwise, and where the viewer may not read the description.
+   */
+  summary?: string | null;
   /** What an app says about itself in its meta tags, as plain text; null otherwise. */
   app_description: string | null;
   uses_api: boolean;
   picture_url: string;
+  /** Whether `picture_url` is a picture of its own, not the group's initials: what a card shows. */
+  has_picture?: boolean;
   is_public: boolean;
   inherits_members: boolean;
   /** null for a guest, who learns nothing of who made a group. */
@@ -419,6 +699,8 @@ export type PotokChild = PotokSubgroup & {
   description: string | null;
   description_format: PotokContentFormat;
   can_edit: boolean;
+  /** The roles of the app's group its members are inherited by; empty for all of them, or when it does not inherit. */
+  inherit_role_keys: PotokRoleKey[];
   member_count: number;
   updated_at: string;
   /** The app's own key, given by `createChildren`; null for a group made otherwise. */
@@ -428,6 +710,16 @@ export type PotokChild = PotokSubgroup & {
   lng: number | null;
   /** A key of `pins.icons` or "picture"; null for its kind's. */
   pin: string | null;
+  /** The group it stands under: the app's group, or the group `under` names (a site's `.site` or section). */
+  parent_id: number;
+  /** Its description goes to guests; follows the app's group at every save. */
+  for_guests: boolean;
+  /** Outsiders write in its chat (an open chat); follows the app's group too. */
+  public_chat: boolean;
+  /** When the draft opens by itself (`publishAt`); null when it waits for nothing. */
+  publish_at: string | null;
+  /** Why it did not open at its time: "not_permitted" or "error"; null otherwise. */
+  publish_failure: string | null;
 };
 
 /** What an app may set on a sub-group. A field left out stays as it is. */
@@ -437,6 +729,15 @@ export type PotokChildAttrs = {
   descriptionFormat?: PotokContentFormat;
   isPublic?: boolean;
   inheritsMembers?: boolean;
+  /**
+   * With `inheritsMembers`: only the members of the app's group who hold one
+   * of these roles there come in (keys from `listRoles`), with all their
+   * roles, and they leave on losing the last of them. Empty or "everyone"
+   * takes every member; a key the group has not is refused (`invalid_group`).
+   * Narrowing it in `updateChild` sends away whoever no longer fits, except
+   * the viewer.
+   */
+  inheritRoleKeys?: PotokRoleKey[];
   /** An image URL or a `data:` URL, at most 1,000,000 characters. */
   picture?: string;
   /**
@@ -447,7 +748,30 @@ export type PotokChildAttrs = {
   lng?: number | null;
   /** A key of `pins.icons` (`getMapConfig`) or "picture"; null for its kind's. */
   pin?: string | null;
+  /**
+   * A draft opens by itself at this moment (ISO 8601 with a zone, ahead and
+   * within a year): it then becomes what `publishAs` says, in the name of the
+   * viewer, unless they may no longer edit it. null takes the time away;
+   * publishing or withdrawing by hand does too. `invalid_date` for a bad one.
+   */
+  publishAt?: string | null;
+  /** Whom it opens to at `publishAt`: both true by default. */
+  publishAs?: { isPublic?: boolean; inheritsMembers?: boolean };
 };
+
+/**
+ * Where the calls on the groups below act: `under` a group one or two levels
+ * below the app's (its id), or a direct sub-group by its name. A site keeps
+ * its sections `under: ".site"` and its articles under a section's id. Never
+ * an app or one of the app's file groups, nor a group below those.
+ */
+export type PotokUnder = { under?: number | string };
+
+/**
+ * A direct sub-group (its id or name) that stands for the app's group, as a
+ * site's `.site` holds its sections.
+ */
+export type PotokRoot = { root?: number | string };
 
 /** A sub-group `createChildren` makes. */
 export type PotokNewChild = Omit<PotokChildAttrs, "picture" | "lat" | "lng" | "pin"> & {
@@ -478,8 +802,14 @@ export type PotokOwnGroup = {
   name: string;
   is_public: boolean;
   inherits_members: boolean;
-  /** null for a viewer who cannot see that group. */
+  /** The parent's roles it inherits members by; empty for all of them. */
+  inherit_role_keys: PotokRoleKey[];
+  /** null when the viewer, or someone who may edit this group, cannot see that group. */
   parent: { id: number; name: string; is_public: boolean; uses_api: boolean } | null;
+  /** Its description goes to guests: what the groups it makes get (`applyAccessToChildren`). */
+  for_guests?: boolean;
+  /** Outsiders write in its chat, an open chat; the groups it makes get it too. */
+  public_chat?: boolean;
   /** The viewer may keep the sub-groups: they hold `edit_group` here. */
   can_manage_children: boolean;
   /** They hold `create_subgroups` as well. */
@@ -496,7 +826,8 @@ export type PotokOwnGroup = {
   signed_in: boolean;
 };
 
-export type PotokGroupTab = "chat" | "description" | "settings";
+/** `templates` is the Šabloni card of the settings. */
+export type PotokGroupTab = "chat" | "description" | "settings" | "templates";
 
 /** One path of a pin's glyph (24 x 24 Heroicons, solid). */
 export type PotokPinPath = { d: string; evenodd: boolean };
@@ -541,6 +872,10 @@ export type PotokMapConfig = {
   place_kinds: { key: string; title: string }[];
   /** `createPlace` works for this viewer: a member who may make sub-groups here. */
   can_create_places: boolean;
+  /** `createPlace` takes a description here, as written from a group's template. */
+  can_describe_places: boolean;
+  /** A place's description may carry pictures and videos from the device here, for whoever may add a place. */
+  can_upload_place_media: boolean;
   /** The viewer may edit this group, so may save the map's view in its config. */
   can_edit_view: boolean;
 };
@@ -669,6 +1004,10 @@ export type PotokPlaceAttrs = {
   isPublic?: boolean;
   /** A key of `pins.icons` or "picture"; left out, the kind's. */
   pin?: string;
+  /** The place's description at once, as a template rendered it; none for an app's kind. */
+  description?: string;
+  /** `"markdown"` when left out. */
+  descriptionFormat?: PotokContentFormat;
 };
 
 export type PotokSubgroupListOptions = {
@@ -686,6 +1025,8 @@ export type PotokSubgroupListOptions = {
    * the list does not hold gives the first page.
    */
   aroundId?: number;
+  /** Each group's `summary` (its card's text) instead of its whole `description_html`. */
+  brief?: boolean;
 };
 
 /** A part of a list of sub-groups, newest first. */
@@ -697,6 +1038,16 @@ export type PotokSubgroupPage = {
   /** There are newer groups above these. Only `aroundId` can say so. */
   has_newer: boolean;
 };
+
+/**
+ * A row of `listChildren`: what an editors' list needs to tell a draft its
+ * editors share (it inherits only some roles), a scheduled one and a
+ * published one apart.
+ */
+export type PotokChildRow = PotokSubgroup & Pick<PotokChild, 'inherit_role_keys' | 'publish_at' | 'publish_failure'>;
+
+/** A part of `listChildren`, as `PotokSubgroupPage`. */
+export type PotokChildPage = Omit<PotokSubgroupPage, 'groups'> & { groups: PotokChildRow[] };
 
 /** An answer of a poll. `votes_count` is null while the poll's rules keep it from this viewer. */
 export type PotokPollOption = {
@@ -737,6 +1088,46 @@ export type PotokPoll = {
   options: PotokPollOption[];
 };
 
+/** An attribute of an entity a process drawn in the group asks for. */
+export type PotokAttribute = {
+  name: string;
+  type: "text" | "number" | "boolean" | "date" | "datetime" | "choice" | "entity";
+  /** A list of what the type says, a row per item in Potok's form. */
+  list: boolean;
+  required: boolean;
+  /** The choices of a `choice`. */
+  options?: string[];
+  /** The id of the entity an `entity` holds. */
+  entity?: number;
+};
+
+/** What waits for the viewer in the group (`listWaiting`). */
+export type PotokTask = {
+  /** The run that waits: `openProcessForm` and `completeTask` take it. */
+  id: number;
+  process: { id: number; name: string };
+  element: string;
+  label: string;
+  /** A form to fill in (`attributes`) or a decision (`outcomes`). */
+  kind: "form" | "decision";
+  title: string | null;
+  text: string | null;
+  deadline_at: string | null;
+  outcomes: string[];
+  attributes: PotokAttribute[];
+  /** Whether the viewer started the run it waits in. */
+  started_by_viewer: boolean;
+};
+
+/** A process drawn in the group the viewer may start by hand (`listStartable`). */
+export type PotokStartable = {
+  id: number;
+  name: string;
+  /** The attributes of an entity, or a title and a text. */
+  takes: "entity" | "text";
+  attributes: PotokAttribute[];
+};
+
 export type PotokPollListOptions = {
   /** "waiting" holds those the viewer can still vote in, without paging. */
   status?: "open" | "closed" | "waiting";
@@ -774,7 +1165,9 @@ export type PotokSdk = {
   saveConfig(
     data: PotokConfigData,
     options: { revision: number },
-  ): Promise<{ ok: true; config: PotokConfig } | PotokError>;
+  ): Promise<
+    { ok: true; config: PotokConfig; process_warnings: Record<string, PotokProcessWarning> } | PotokError
+  >;
   /** The viewer's own value, where the rule lets authors change theirs. */
   updateValue<T extends object = PotokData>(
     id: number,
@@ -800,7 +1193,11 @@ export type PotokSdk = {
   setNotifications(collection: string, on: boolean): Promise<{ ok: true; on: boolean } | PotokError>;
   /** For editors: makes the app's "Files" and "Private files" groups if missing. */
   ensureFileGroups(): Promise<{ ok: true; files: { public?: number; private?: number } } | PotokError>;
-  /** An address the frame can show a file by, for ten minutes. */
+  /**
+   * An address the frame can show a file by, for ten minutes: of a file sent
+   * with a value of this app, for a viewer who may open it. Any other file is
+   * `not_found`.
+   */
   fileUrl(
     id: number,
   ): Promise<{ ok: true; url: string; name: string; type: string; size: number } | PotokError>;
@@ -809,8 +1206,21 @@ export type PotokSdk = {
     file: File | Blob,
     options: { collection: string; slot: string; onProgress?: (percent: number) => void },
   ): Promise<{ ok: true; file: PotokUploadedFile } | PotokError>;
-  /** For editors: a picture of the app itself, with an address in `file.url`. */
+  /** For editors, and for a member adding a place on a map: a picture of the app, with an address in `file.url`. */
   uploadImage(
+    file: File | Blob,
+    options?: { onProgress?: (percent: number) => void },
+  ): Promise<{ ok: true; file: PotokUploadedFile } | PotokError>;
+  /** For editors, and for a member adding a place on a map: a picture or a video of the app, with an address in `file.url`. */
+  uploadMedia(
+    file: File | Blob,
+    options?: { onProgress?: (percent: number) => void },
+  ): Promise<{ ok: true; file: PotokUploadedFile } | PotokError>;
+  /**
+   * For editors: a document of the app (PDF, DOC/DOCX, ODT, RTF, PPT/PPTX, ODP, up to 20 MB),
+   * with an address in `file.url` that downloads it.
+   */
+  uploadDocument(
     file: File | Blob,
     options?: { onProgress?: (percent: number) => void },
   ): Promise<{ ok: true; file: PotokUploadedFile } | PotokError>;
@@ -819,6 +1229,19 @@ export type PotokSdk = {
     listener: (change: PotokValueChange<T>) => void,
     options?: { collection?: string },
   ): () => void;
+  /**
+   * The instances of `collection`'s process the viewer may see, of the values
+   * they read in full and of their own, newest first, at most 100. `ids`
+   * keeps those of these values. Processes drawn in Potok are left out.
+   */
+  listProcesses(
+    collection: string,
+    options?: { ids?: number[] },
+  ): Promise<{ ok: true; processes: PotokProcess[] } | PotokError>;
+  /** For editors: takes a failed instance up again where it stopped. */
+  retryProcess(id: number): Promise<{ ok: true; process: PotokProcess } | PotokError>;
+  /** For editors: cancels an instance that runs, waits or has failed. */
+  cancelProcess(id: number): Promise<{ ok: true; process: PotokProcess } | PotokError>;
   updateDescription(
     description: string,
     options?: { descriptionFormat?: PotokContentFormat },
@@ -826,21 +1249,81 @@ export type PotokSdk = {
   getDescription(): Promise<{ ok: true; group: PotokGroupDescription } | PotokError>;
   getCurrentProfile(): Promise<PotokProfile | null>;
   /**
-   * The groups under this group's direct sub-group called exactly `name`,
-   * newest first, as far as the viewer can see them. Of several sub-groups
-   * with one name the oldest counts.
+   * The groups under this group's direct sub-group called exactly `name`, or
+   * with that id (which stays when the sub-group is renamed), or under the
+   * group right under one with that id (a site's section in `.site`), newest
+   * first, as far as the viewer can see them. Of several sub-groups with one
+   * name the oldest counts.
    */
   listSubgroups(
-    name: string,
+    name: string | number,
     options?: PotokSubgroupListOptions,
   ): Promise<PotokSubgroupPage | PotokError>;
   /**
-   * Takes the viewer to this group's parent, a direct sub-group or a group
-   * `listSubgroups` can return: to its chat, with `tab: "description"` to its
+   * A group up to three levels below this one (a direct sub-group, or one
+   * `listSubgroups` could return), with the group it stands under: what an
+   * app opens from its address (`getLinkedGroup`) without knowing where it
+   * stands. Every group on the way must be one the viewer sees. `not_found`
+   * for the app's own group and its file groups.
+   */
+  getSubgroup(
+    id: number,
+    options?: { brief?: boolean },
+  ): Promise<{ ok: true; group: PotokSubgroup & { parent_id: number } } | PotokError>;
+  /**
+   * Groups one level under this group's direct sub-groups (or under `under`,
+   * or under the sub-groups of `root`, as a site's sections in `.site`) whose
+   * name or text holds `q`, in any case, with or without diacritics, in
+   * either script: a site's search box. Each comes with its `summary`. A
+   * guest finds by text only what is open to guests. Counts as a heavy read.
+   */
+  searchSubgroups(
+    q: string,
+    options?: PotokSubgroupListOptions & PotokUnder & PotokRoot,
+  ): Promise<{ ok: true; groups: PotokSubgroup[]; has_more: boolean } | PotokError>;
+  /**
+   * Takes the viewer to this group's parent or a group up to three levels
+   * below it (as `getSubgroup`): to its chat, with `tab: "description"` to its
    * description, where a group that is an app runs, or with `tab: "settings"` to
    * its settings. The app ends with the page.
    */
   openGroup(id: number, options?: { tab?: PotokGroupTab }): Promise<{ ok: true } | PotokError>;
+  /**
+   * Takes the viewer, on the same page, to the root's map at the point (in
+   * degrees): a pin with this group's picture, and a card with its name and
+   * `label` (at most 80 characters). For a place the app keeps in its own data;
+   * the group's own place stays as it is. `invalid_place` for a point out of
+   * range, `forbidden` for a guest. The app ends with the page.
+   */
+  openMap(point: { lat: number; lng: number; label?: string | null }): Promise<{ ok: true } | PotokError>;
+  /**
+   * Puts an event in this group's calendar under a key of the app's own (1 to
+   * 64 letters, digits and `_ . : -`, unique in the group), or changes the one
+   * it keeps there, in the viewer's name and with the viewer's rights: a new
+   * one needs `create_events`, a change its author or `manage_events`
+   * (`forbidden` otherwise), and only members reach the calendar
+   * (`not_a_member`). `event` is the whole event and what it leaves out is
+   * cleared. A cancelled one comes back, with members' own reminders. Events
+   * from an app are never announced in the chat, and a change pushes nobody:
+   * the reminders follow the new time. The app reaches no event a person
+   * added. With `cancelEvent`, at most 120 events an hour per person.
+   */
+  saveEvent(key: string, event: PotokEventAttrs): Promise<PotokSaveEventReply | PotokError>;
+  /**
+   * Cancels the event the app keeps under `key`, telling nobody; a later
+   * `saveEvent` brings it back. `{ok: true}` also for one already cancelled,
+   * `not_found` when there is none, `forbidden` unless the viewer wrote it or
+   * holds `manage_events`.
+   */
+  cancelEvent(key: string): Promise<{ ok: true } | PotokError>;
+  /**
+   * The viewer's own reminders for the event the app keeps under `key`, in
+   * place of the organizer's: `[]` for none, `null` for the organizer's again.
+   * Each person sets their own and nobody else's, so an app gives a reminder to
+   * those an event concerns as each of them acts. `not_found` when there is no
+   * such event.
+   */
+  setEventReminders(key: string, minutes: PotokReminderMinutes[] | null): Promise<{ ok: true } | PotokError>;
   /**
    * Adds the viewer's reaction to a group below this one, or takes it back, as
    * a click on a reaction does. Counts as a write for the rate limit.
@@ -855,12 +1338,60 @@ export type PotokSdk = {
    */
   shareGroup(id: number, options?: { inApp?: boolean }): Promise<{ ok: true } | PotokError>;
   /**
-   * Puts a group in the page's address, with no new history entry, so that the
-   * address opens this app on it. The app finds it again with `getLinkedGroup`.
+   * Puts a group in the page's address, so that the address opens this app on
+   * it; the app finds it again with `getLinkedGroup`. Without `push` the
+   * address changes in place. With `push` it is a new entry of the browser's
+   * history, as a site goes to another page: Back brings the one before, and
+   * the app hears of it through `onLinkedGroupChange` instead of the page
+   * leaving. null takes the group out of the address. `entry` is the number of
+   * the history entry the app is on (null for one it did not push).
    */
-  linkGroup(id: number): Promise<{ ok: true } | PotokError>;
-  /** The group in the page's address. Nothing checks it: `aroundId` does. */
-  getLinkedGroup(): Promise<{ ok: true; group_id: number | null } | PotokError>;
+  linkGroup(
+    id: number | null,
+    options?: { push?: boolean },
+  ): Promise<{ ok: true; entry: number | null } | PotokError>;
+  /** The group in the page's address and the entry of the history. Nothing checks it: `aroundId` does. */
+  getLinkedGroup(): Promise<{ ok: true; group_id: number | null; entry: number | null } | PotokError>;
+  /**
+   * Puts the screen the app shows in the page's address as `?page=<path>`, so
+   * that the address opens the app there and a copied link names it; the app
+   * finds it again with `getLinkedPage`. Without `push` the address changes in
+   * place, as a site's pages do. With `push` it is a new entry of the browser's
+   * history: Back brings the screen before, and the app hears of it through
+   * `onLinkedPageChange` instead of the page leaving. null takes it out of the
+   * address. `entry` is the number of the history entry the app is on. A frame
+   * in a sheet over a map answers `unavailable`.
+   */
+  linkPage(page: string | null, options?: { push?: boolean }): Promise<{ ok: true; entry: number | null } | PotokError>;
+  /** The page in the page's address and the entry of the history; both null outside the group's page. */
+  getLinkedPage(): Promise<{ ok: true; page: string | null; entry: number | null } | PotokError>;
+  /**
+   * Back or Forward brought the page to another entry the app pushed
+   * (`linkPage` with `push`), or to the address it opened with: show that
+   * screen, the first one for null. Returns a function that removes the
+   * listener.
+   */
+  onLinkedPageChange(listener: (change: { page: string | null; entry: number | null }) => void): () => void;
+  /**
+   * Back or Forward brought the page to another entry the app pushed, or to
+   * the address it opened with: show that group, the start for null, and find
+   * where that entry had scrolled by its number. Returns a function that
+   * removes the listener.
+   */
+  onLinkedGroupChange(listener: (change: { group_id: number | null; entry: number | null }) => void): () => void;
+  /**
+   * The app's personal memory: what it keeps for the viewer alone, the same on
+   * every device, such as how far they read. Nobody else reads it, not even the
+   * app's editors, and the viewer sees and deletes it in Potok's settings. A
+   * guest's stays in the browser. Up to 100 keys per person, 16 KB each.
+   */
+  listPersonal(): Promise<{ ok: true; items: PotokPersonalItem[] } | PotokError>;
+  /** One key of the personal memory: `value` is null for a key not kept. */
+  getPersonal<T = unknown>(key: string): Promise<{ ok: true; value: T | null } | PotokError>;
+  /** Keeps anything JSON holds under `key`, for the viewer alone. Counts as a write. */
+  setPersonal(key: string, value: unknown): Promise<{ ok: true } | PotokError>;
+  /** Forgets a key of the personal memory; one not kept is fine. Counts as a write. */
+  deletePersonal(key: string): Promise<{ ok: true } | PotokError>;
   /**
    * For a guest (`getCurrentProfile()` resolves to null): takes the page to
    * Potok's log-in, which brings them back to this group. A frame cannot leave
@@ -873,11 +1404,19 @@ export type PotokSdk = {
    * below act in the viewer's name, so they need `can_manage_children`.
    */
   listChildren(
-    options?: PotokSubgroupListOptions,
-  ): Promise<PotokSubgroupPage | PotokError>;
-  getChild(id: number): Promise<{ ok: true; group: PotokChild } | PotokError>;
-  /** Needs `can_create_children`. Without `isPublic` or `inheritsMembers` only the viewer sees the group. */
-  createChild(attrs: PotokChildAttrs & { name: string }): Promise<{ ok: true; group: PotokChild } | PotokError>;
+    options?: PotokSubgroupListOptions & PotokUnder,
+  ): Promise<PotokChildPage | PotokError>;
+  getChild(id: number, options?: PotokUnder): Promise<{ ok: true; group: PotokChild } | PotokError>;
+  /**
+   * Needs `can_create_children`. Without `isPublic` or `inheritsMembers` only
+   * the viewer sees the group. With `under` it goes under that group (a
+   * site's section into `.site`, an article into a section). `editorsOnly`:
+   * only those who may edit the new group add groups to it, as a site's
+   * section, where members cannot put their own groups among the articles.
+   */
+  createChild(
+    attrs: PotokChildAttrs & PotokUnder & { name: string; editorsOnly?: boolean },
+  ): Promise<{ ok: true; group: PotokChild } | PotokError>;
   /**
    * Makes up to 100 sub-groups at once, all or none (`invalid_group` with the
    * `index` of the one that failed), for one write of the rate limit. A child
@@ -890,15 +1429,41 @@ export type PotokSdk = {
     children: PotokNewChild[],
     options?: { onExisting?: "skip" },
   ): Promise<{ ok: true; groups: PotokCreatedChild[] } | PotokError>;
-  /** A closed group that opens up moves to the top of the order. */
-  updateChild(id: number, attrs: PotokChildAttrs): Promise<{ ok: true; group: PotokChild } | PotokError>;
+  /**
+   * A draft that opens up moves to the top of the order; one that turns back
+   * into a draft loses its `published_at`. With `updatedAt` (the `updated_at`
+   * the app read) a save after someone else's answers `conflict` with the
+   * group as it is now instead of writing over it.
+   */
+  updateChild(
+    id: number,
+    attrs: PotokChildAttrs & PotokUnder,
+    options?: { updatedAt?: string },
+  ): Promise<{ ok: true; group: PotokChild } | (PotokError & { group?: PotokChild })>;
   /** Closes the group again, and its inherited members leave. Direct members and the viewer stay. */
-  withdrawChild(id: number): Promise<{ ok: true; group: PotokChild } | PotokError>;
+  withdrawChild(id: number, options?: PotokUnder): Promise<{ ok: true; group: PotokChild } | PotokError>;
+  /**
+   * Moves a group from under `under` to under `to`, a group with the same
+   * parent (both as in `PotokUnder`): a site's article to another section.
+   */
+  moveChild(id: number, where: { under: number; to: number }): Promise<{ ok: true; group: PotokChild } | PotokError>;
+  /**
+   * Gives the groups this app keeps (its sub-groups and those right under them)
+   * this group's guests and open chat again where they differ, for when those
+   * changed after the groups were made. With `root`, that sub-group, its
+   * sub-groups and the groups under those instead: a site's `.site`, sections
+   * and articles. One write.
+   */
+  applyAccessToChildren(options?: PotokRoot): Promise<{ ok: true; updated: number; skipped: number } | PotokError>;
   /** The text as a feed will show it, sanitized on the server; counts as a write for the rate limit. */
   previewDescription(
     description: string,
     options?: { descriptionFormat?: PotokContentFormat },
   ): Promise<{ ok: true; html: string | null } | PotokError>;
+  /** For editors: the templates of the group's own and of every group above it, nearest first. */
+  listTemplates(): Promise<{ ok: true; templates: PotokTemplate[] } | PotokError>;
+  /** For editors: a description from one of those templates, rendered on the server; counts as a write. */
+  renderTemplate(id: string, fields: Record<string, string | string[]>): Promise<PotokRenderedTemplate | PotokError>;
   /** The polls of this group, the newest first, 30 per call. */
   listPolls(
     options?: PotokPollListOptions,
@@ -919,6 +1484,48 @@ export type PotokSdk = {
    */
   onPollChange(listener: (id: number) => void): () => void;
   /**
+   * What waits for the viewer in the group, of the processes its editors draw
+   * in Potok: a form to fill in or a decision, the nearest deadline first.
+   * Members only.
+   */
+  listWaiting(): Promise<{ ok: true; tasks: PotokTask[] } | PotokError>;
+  /**
+   * Opens Potok's dialog of a form that waits for the viewer, over the app. An
+   * app reads a form and never fills one in. In a sheet over another page:
+   * `not_here`.
+   */
+  openProcessForm(id: number): Promise<{ ok: true } | PotokError>;
+  /**
+   * Asks the viewer, someone holding the task's role, to finish the task the
+   * instance `id` waits on at `element` by `outcome`: of the app's own process
+   * (`listProcesses`) or a drawn decision that waits for the viewer
+   * (`listWaiting`). Potok's dialog over the app shows the outcome and
+   * `comment` (at most 1000 characters), which the viewer may change, and the
+   * call waits for as long as they take: `ok` once they confirm, `cancelled`
+   * if they close it. One at a time, or `busy`.
+   */
+  completeTask(
+    id: number,
+    element: string,
+    outcome: string,
+    options?: { comment?: string },
+  ): Promise<{ ok: true; process: PotokProcess } | PotokError>;
+  /** The processes drawn in the group the viewer may start by hand. */
+  listStartable(): Promise<{ ok: true; processes: PotokStartable[] } | PotokError>;
+  /**
+   * Opens Potok's Start dialog of one, over the app, with `prefill` (by
+   * attribute, or `title` and `text`) written in for the viewer to change.
+   */
+  openProcessStart(
+    id: number,
+    options?: { prefill?: Record<string, unknown> },
+  ): Promise<{ ok: true } | PotokError>;
+  /**
+   * Gets word when what waits for the viewer changed: read it again with
+   * `listWaiting`. Returns a function that removes the listener.
+   */
+  onWaiting(listener: () => void): () => void;
+  /**
    * Gets every new value of this app, also the viewer's own; with
    * `{scope: "group"}` also those of the group's other apps. Returns a
    * function that removes the listener.
@@ -927,6 +1534,41 @@ export type PotokSdk = {
     listener: (value: PotokValue<T>) => void,
     options?: { scope?: "group" },
   ): () => void;
+  /**
+   * Joins the app's live room: the members who have this app of this group
+   * open and joined, on any device. Resolves to everyone in the room now, the
+   * viewer included, and from then on `onPresence` hears every change and
+   * `onBroadcast` what the others send. Nothing in the room is stored.
+   * Members only (`not_a_member`), and only on the group's page (`unavailable`
+   * in a sheet over a map). The page is in the room while the app can be on
+   * screen: changing the tab or the app, or leaving the group, takes it out,
+   * and coming back puts it in again. Calling it again does no harm.
+   */
+  joinLive(): Promise<{ ok: true; profiles: PotokLiveProfile[] } | PotokError>;
+  /** Leaves the live room: the others hear it in `onPresence`. */
+  leaveLive(): Promise<{ ok: true } | PotokError>;
+  /**
+   * Sends `data`, a JSON object of at most 4 KB (`invalid_value`), to everyone
+   * else in the live room, at once and never stored. The sending page does not
+   * hear it, the viewer's other pages do. A page sends 60 in a row, refilled
+   * over 1 second (`rate_limited`), apart from the limit on writes, so a game
+   * may send one every frame; in a room of more than 10 open pages each sends
+   * fewer. A member may send without joining, and only hears nothing.
+   */
+  broadcast<T extends object = PotokData>(data: T | string): Promise<{ ok: true } | PotokError>;
+  /**
+   * Gets every message another page sent to the live room, with the sender
+   * Potok vouches for. Only while the page is in the room. Returns a function
+   * that removes the listener.
+   */
+  onBroadcast<T extends object = PotokData>(listener: (message: PotokLiveMessage<T>) => void): () => void;
+  /**
+   * Gets everyone in the live room when `joinLive` resolves and whenever
+   * someone comes or goes; the list may also come again unchanged (another
+   * page of someone already there). Returns a function that removes the
+   * listener.
+   */
+  onPresence(listener: (profiles: PotokLiveProfile[]) => void): () => void;
   /** How a map is drawn: tiles, where it opens, every pin, and what the viewer may do on it. */
   getMapConfig(): Promise<({ ok: true } & PotokMapConfig) | PotokError>;
   /** The sub-groups right under this group that the viewer sees and that have a place, up to 2000. */
