@@ -36,17 +36,17 @@ describe('built-in templates', () => {
     }
   });
 
-  it('are the ten of Potok, in its order', () => {
+  it('are the ten of Potok, those of pictures first', () => {
     expect(templates.map((template) => template.id)).toEqual([
-      'article',
+      'gallery',
       'photo',
+      'article',
       'quote',
       'event',
       'list',
       'link',
       'notice',
       'question',
-      'gallery',
       'text',
     ]);
   });
@@ -150,15 +150,15 @@ describe("a new place's name in its template", () => {
 
   it('goes into the title, the name or the question of a built-in one', () => {
     expect(templates.map((template) => [template.id, nameField(template)?.label])).toEqual([
-      ['article', 'Naslov'],
+      ['gallery', 'Naslov'],
       ['photo', 'Naslov'],
+      ['article', 'Naslov'],
       ['quote', undefined],
       ['event', 'Naziv'],
       ['list', 'Naslov'],
       ['link', 'Naslov'],
       ['notice', 'Naslov'],
       ['question', 'Pitanje'],
-      ['gallery', 'Naslov'],
       ['text', undefined],
     ]);
   });

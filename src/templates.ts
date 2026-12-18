@@ -459,7 +459,10 @@ function renderGallery(fields: FieldValues): string {
   ].join('');
 }
 
-/** The ten built-in templates, in Potok's order, with words in the viewer's language. */
+/**
+ * The ten built-in templates, with words in the viewer's language: the two of
+ * pictures first, as a place is mostly shown, then the rest in Potok's order.
+ */
 export function builtInTemplates(t: Translate): Template[] {
   const field = (
     key: string,
@@ -469,6 +472,33 @@ export function builtInTemplates(t: Translate): Template[] {
   ): TemplateField => ({ key, label: t(label), kind, required: false, ...options });
 
   return [
+    {
+      id: 'gallery',
+      name: t('tplGallery'),
+      purpose: t('tplGalleryPurpose'),
+      builtIn: true,
+      fields: [
+        field('title', 'fTitle', 'text', { required: true }),
+        field('about', 'fAbout', 'textarea'),
+        field('look', 'fLook', 'choice', { options: lookOptions(t) }),
+        field('pictures', 'fPictures', 'pictures', {
+          required: true,
+          captions: 'captions',
+          max: MAX_PICTURES,
+        }),
+      ],
+    },
+    {
+      id: 'photo',
+      name: t('tplPhoto'),
+      purpose: t('tplPhotoPurpose'),
+      builtIn: true,
+      fields: [
+        field('image', 'fImage', 'image', { required: true }),
+        field('title', 'fTitle', 'text', { required: true }),
+        field('about', 'fAbout', 'textarea'),
+      ],
+    },
     {
       id: 'article',
       name: t('tplArticle'),
@@ -481,17 +511,6 @@ export function builtInTemplates(t: Translate): Template[] {
         field('image', 'fImage', 'image'),
         field('caption', 'fCaption', 'text'),
         field('body', 'fBody', 'textarea', { hint: t('hintBody') }),
-      ],
-    },
-    {
-      id: 'photo',
-      name: t('tplPhoto'),
-      purpose: t('tplPhotoPurpose'),
-      builtIn: true,
-      fields: [
-        field('image', 'fImage', 'image', { required: true }),
-        field('title', 'fTitle', 'text', { required: true }),
-        field('about', 'fAbout', 'textarea'),
       ],
     },
     {
@@ -561,22 +580,6 @@ export function builtInTemplates(t: Translate): Template[] {
       fields: [
         field('question', 'fQuestion', 'textarea', { required: true }),
         field('about', 'fAddition', 'textarea'),
-      ],
-    },
-    {
-      id: 'gallery',
-      name: t('tplGallery'),
-      purpose: t('tplGalleryPurpose'),
-      builtIn: true,
-      fields: [
-        field('title', 'fTitle', 'text', { required: true }),
-        field('about', 'fAbout', 'textarea'),
-        field('look', 'fLook', 'choice', { options: lookOptions(t) }),
-        field('pictures', 'fPictures', 'pictures', {
-          required: true,
-          captions: 'captions',
-          max: MAX_PICTURES,
-        }),
       ],
     },
     {
