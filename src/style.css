@@ -803,6 +803,13 @@ body {
   gap: 0.375rem;
 }
 
+/* The form scrolls to a row just added and to the button under it, which adds
+   the next one. */
+.pm-field-row,
+.pm-picture-row {
+  scroll-margin-bottom: 3rem;
+}
+
 .pm-pill-small {
   padding: 0.375rem 0.75rem;
   font-size: 0.8125rem;
@@ -848,12 +855,6 @@ body {
   border: 1px solid var(--color-base-300);
   border-radius: 0.875rem;
   padding: 0.5rem;
-}
-
-.pm-picture-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.375rem;
 }
 
 /* --- Areas: a border in the tone of the area's pin over a light fill, the

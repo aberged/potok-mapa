@@ -1440,9 +1440,11 @@ export function mountMap(root: HTMLElement) {
     const adding = state.adding;
     if (adding?.step !== 'fill') return;
 
+    // An empty list shows one row already, so a first added one is its second.
     const items = listValue(adding, field.key);
-    if (items.length >= (field.max ?? MAX_CUSTOM_ITEMS)) return;
-    setFillList(field.key, [...items, '']);
+    const rows = items.length > 0 ? items : [''];
+    if (rows.length >= (field.max ?? MAX_CUSTOM_ITEMS)) return;
+    setFillList(field.key, [...rows, '']);
   };
 
   const removeItem = (field: TemplateField, index: number) => {
@@ -2218,6 +2220,16 @@ export function mountMap(root: HTMLElement) {
   const onText = (field: TemplateField) => (event: Event) =>
     setFillValue(field.key, (event.target as HTMLInputElement).value);
 
+  // Adds a row above the button clicked, then scrolls the form to it. The
+  // focus stays on the button, so a phone's keyboard does not cover the form.
+  const onAdd = (add: (field: TemplateField) => void, field: TemplateField) => (event: Event) => {
+    const button = event.currentTarget as HTMLElement;
+    add(field);
+
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    button.previousElementSibling?.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' });
+  };
+
   const uploadButton = (
     field: TemplateField,
     adding: Extract<Adding, { step: 'fill' }>,
@@ -2337,7 +2349,7 @@ export function mountMap(root: HTMLElement) {
           type="button"
           class="pm-pill pm-pill-small self-start"
           ?disabled=${adding.saving || rows.length >= (field.max ?? MAX_CUSTOM_ITEMS)}
-          @click=${() => addItem(field)}
+          @click=${onAdd(addItem, field)}
         >
           ${icon('plus', 'size-4')} ${t('addItem')}
         </button>
@@ -2353,27 +2365,29 @@ export function mountMap(root: HTMLElement) {
         ${fieldLabel(field)}
         ${pictures.map(
           (picture, index) => html`<div class="pm-picture-row">
-            <input
-              class="pm-input"
-              type="url"
-              inputmode="url"
-              placeholder=${t('pictureAddress')}
-              .value=${picture}
-              ?disabled=${adding.saving}
-              @input=${(event: Event) =>
-                setPicture(field, index, { address: (event.target as HTMLInputElement).value })}
-            />
-            <input
-              class="pm-input"
-              type="text"
-              placeholder=${t('pictureCaption')}
-              .value=${captions[index] ?? ''}
-              ?disabled=${adding.saving}
-              @input=${(event: Event) =>
-                setPicture(field, index, { caption: (event.target as HTMLInputElement).value })}
-            />
-            <div class="pm-picture-actions">
+            <div class="pm-media-row">
+              <input
+                class="pm-input min-w-0 flex-1"
+                type="url"
+                inputmode="url"
+                placeholder=${t('pictureAddress')}
+                .value=${picture}
+                ?disabled=${adding.saving}
+                @input=${(event: Event) =>
+                  setPicture(field, index, { address: (event.target as HTMLInputElement).value })}
+              />
               ${uploadButton(field, adding, index)}
+            </div>
+            <div class="pm-media-row">
+              <input
+                class="pm-input min-w-0 flex-1"
+                type="text"
+                placeholder=${t('pictureCaption')}
+                .value=${captions[index] ?? ''}
+                ?disabled=${adding.saving}
+                @input=${(event: Event) =>
+                  setPicture(field, index, { caption: (event.target as HTMLInputElement).value })}
+              />
               <button
                 type="button"
                 class="pm-icon-btn"
@@ -2391,7 +2405,7 @@ export function mountMap(root: HTMLElement) {
           type="button"
           class="pm-pill pm-pill-small self-start"
           ?disabled=${adding.saving || pictures.length >= (field.max ?? MAX_PICTURES)}
-          @click=${() => addPicture(field)}
+          @click=${onAdd(addPicture, field)}
         >
           ${icon('plus', 'size-4')} ${t('addPicture')}
         </button>
