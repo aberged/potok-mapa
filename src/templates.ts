@@ -702,6 +702,27 @@ export function emptyValues(template: Template): FieldValues {
   return values;
 }
 
+/**
+ * The field that names what a template describes: its first required short
+ * text, as Potok names a post, or the question of the built-in template.
+ * A quote and free text have none.
+ */
+export function nameField(template: Template): TemplateField | undefined {
+  return template.fields.find(
+    (field) =>
+      field.required && (field.kind === 'text' || (template.builtIn && field.key === 'question')),
+  );
+}
+
+/** Where a new place's form starts: empty, but for the place's name as its title. */
+export function startingValues(template: Template, name: string): FieldValues {
+  const values = emptyValues(template);
+  const field = nameField(template);
+  if (field) values[field.key] = name.trim();
+
+  return values;
+}
+
 function fieldEmpty(field: TemplateField, values: FieldValues): boolean {
   const value = values[field.key];
 

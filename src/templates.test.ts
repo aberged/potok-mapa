@@ -9,6 +9,8 @@ import {
   emptyValues,
   encodeBuiltIn,
   missingFields,
+  nameField,
+  startingValues,
   type FieldValues,
 } from './templates';
 
@@ -130,5 +132,70 @@ describe('built-in templates', () => {
       slike: [],
       slike_captions: [],
     });
+  });
+});
+
+describe("a new place's name in its template", () => {
+  const custom = (fields: Pick<PotokTemplate['fields'][number], 'key' | 'kind' | 'required'>[]) =>
+    customTemplate({
+      id: 'custom:7',
+      name: 'Prijava',
+      purpose: '',
+      rev: 1,
+      own: true,
+      owner: null,
+      thumbnail: '',
+      fields: fields.map((field) => ({ ...field, label: field.key, hint: '', options: [] })),
+    });
+
+  it('goes into the title, the name or the question of a built-in one', () => {
+    expect(templates.map((template) => [template.id, nameField(template)?.label])).toEqual([
+      ['article', 'Naslov'],
+      ['photo', 'Naslov'],
+      ['quote', undefined],
+      ['event', 'Naziv'],
+      ['list', 'Naslov'],
+      ['link', 'Naslov'],
+      ['notice', 'Naslov'],
+      ['question', 'Pitanje'],
+      ['gallery', 'Naslov'],
+      ['text', undefined],
+    ]);
+  });
+
+  it('fills only that field, trimmed, which is then no longer missing', () => {
+    const notice = byId.get('notice')!;
+    const values = startingValues(notice, ' Rupa kod škole ');
+
+    expect(values).toEqual({ ...emptyValues(notice), title: 'Rupa kod škole' });
+    expect(missingFields(notice, values)).toEqual([]);
+
+    const quote = byId.get('quote')!;
+    expect(startingValues(quote, 'Rupa kod škole')).toEqual(emptyValues(quote));
+  });
+
+  it("goes into the first required short text of a group's own", () => {
+    const template = custom([
+      { key: 'nadnaslov', kind: 'text', required: false },
+      { key: 'question', kind: 'textarea', required: true },
+      { key: 'lokal', kind: 'text', required: true },
+      { key: 'adresa', kind: 'text', required: true },
+    ]);
+
+    expect(startingValues(template, 'Kod Mike')).toEqual({
+      nadnaslov: '',
+      question: '',
+      lokal: 'Kod Mike',
+      adresa: '',
+    });
+  });
+
+  it("goes nowhere in a group's own without one", () => {
+    const template = custom([
+      { key: 'naslov', kind: 'text', required: false },
+      { key: 'opis', kind: 'textarea', required: true },
+    ]);
+
+    expect(startingValues(template, 'Kod Mike')).toEqual(emptyValues(template));
   });
 });
