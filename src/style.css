@@ -135,6 +135,40 @@ body {
   filter: drop-shadow(0 0 0 var(--color-base-100)) drop-shadow(0 2px 4px rgb(0 0 0 / 0.45));
 }
 
+/* The place the map opened on (`getMapConfig().focus`): its pin stands out
+   and a ring in the mark's blue spreads from its tip, as on Potok's root map
+   (`.potok-focus-ring`). The pin is positioned so that it covers the ring. */
+.pm-pin.is-focused svg {
+  position: relative;
+  transform: scale(1.25);
+}
+
+.pm-focus-ring {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 34px;
+  height: 14px;
+  margin: -8px 0 0 -17px;
+  border: 2px solid #0a5bc4;
+  border-radius: 50%;
+  background: rgb(10 91 196 / 0.18);
+  pointer-events: none;
+  animation: pm-focus-pulse 1.8s ease-out infinite;
+}
+
+@keyframes pm-focus-pulse {
+  from {
+    transform: scale(0.5);
+    opacity: 0.9;
+  }
+
+  to {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
 .pm-pin.is-draft svg {
   animation: pm-drop 300ms ease-out;
 }
@@ -1006,6 +1040,7 @@ body {
   .pm-panel,
   .pm-aim,
   .pm-pin.is-draft svg,
+  .pm-focus-ring,
   .pm-map .pm-area,
   .pm-map .pm-route,
   .pm-map .leaflet-bottom,

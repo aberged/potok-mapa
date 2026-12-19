@@ -848,8 +848,26 @@ export type PotokPinLook = {
   mark?: PotokPinPath[] | null;
 };
 
+/**
+ * A place the map opens on (`getMapConfig`), from a link to a group's page
+ * (`?place=`): its pin stands out with a ring, or its area or route is in view.
+ */
+export type PotokPlaceFocus = {
+  id: number;
+  lat: number;
+  lng: number;
+  shape: 'point' | 'area' | 'route';
+  /** An area's or a route's box: [west, south, east, north]. */
+  bbox?: [number, number, number, number];
+};
+
 /** What a map needs before its first pin (`getMapConfig`). */
 export type PotokMapConfig = {
+  /**
+   * The place the map opens on, when its page was opened there (`?place=`):
+   * the map starts fitted to it and its pin stands out. Null or absent otherwise.
+   */
+  focus?: PotokPlaceFocus | null;
   /** Tiles come through Potok: `url` has `{z}`, `{x}` and `{y}`; `attribution` is HTML to show. */
   tiles: { url: string; attribution: string; max_zoom: number };
   /** `[[south, west], [north, east]]`: where a map opens until its editors save a view. */

@@ -6,6 +6,7 @@ import type {
   PotokPinPath,
   PotokPlace,
   PotokPlaceCluster,
+  PotokPlaceFocus,
 } from './potok';
 
 // What the map knows apart from Leaflet: how each place looks, how places
@@ -159,6 +160,22 @@ export function inView(places: PotokPlace[], bounds: Bounds, lang: string): Poto
 // A view across the antimeridian has its west edge east of its east edge.
 function inLongitudes(lng: number, west: number, east: number): boolean {
   return west <= east ? lng >= west && lng <= east : lng >= west || lng <= east;
+}
+
+/** The box a map fits to show the place it opens on: its area's or route's, or its pin twice. */
+export function focusBounds(focus: PotokPlaceFocus): Bounds {
+  if (focus.shape !== 'point' && focus.bbox) {
+    const [west, south, east, north] = focus.bbox;
+    return [
+      [south, west],
+      [north, east],
+    ];
+  }
+
+  return [
+    [focus.lat, focus.lng],
+    [focus.lat, focus.lng],
+  ];
 }
 
 /** The view a map saved in its config, when it holds one. */

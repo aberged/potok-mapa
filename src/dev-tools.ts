@@ -8,7 +8,9 @@ import type { PotokMapConfig, PotokPlace } from './potok';
 // `dev-catalogue.json` is what potok-ide's `PinIcons.catalogue/0` gave in
 // Serbian; tiles come straight from OpenStreetMap here, through Potok there.
 // `?lang=en` or `?lang=sr-Cyrl` tries a language, `?viewer=guest` a viewer
-// who may not add places. Two areas stand in Novi Sad, the city and a quarter,
+// who may not add places, and `?focus=<id>` opens the map on one seeded place
+// with its pin marked, as a page link (`?place=`) does through `mapConfig`.
+// Two areas stand in Novi Sad, the city and a quarter,
 // and a walk runs from the west of the city to the river, with their shapes in
 // `potok-dev:place-shapes` and the areas of every place worked out here, as
 // Potok works them out (a route by its points, near enough). To start over:

@@ -7,6 +7,7 @@ import {
   clusterAction,
   clusterKey,
   clusterSize,
+  focusBounds,
   iconKeys,
   inView,
   kindsOnMap,
@@ -189,6 +190,20 @@ describe('the places shown', () => {
     expect(savedBounds({ view: { bounds: [[44, 19]] } })).toBeNull();
     expect(savedBounds({ view: { bounds: [['44', 19], [46, 21]] } })).toBeNull();
     expect(savedBounds(null)).toBeNull();
+  });
+
+  it('the place the map opens on is framed by its pin, or its area’s or route’s box', () => {
+    expect(focusBounds({ id: 1, lat: 44.8, lng: 20.4, shape: 'point' })).toEqual([[44.8, 20.4], [44.8, 20.4]]);
+    expect(focusBounds({ id: 2, lat: 44.8, lng: 20.4, shape: 'area', bbox: [19.8, 45.1, 20.1, 45.3] })).toEqual([
+      [45.1, 19.8],
+      [45.3, 20.1],
+    ]);
+    expect(focusBounds({ id: 3, lat: 45.2, lng: 19.8, shape: 'route', bbox: [19.7, 45.2, 19.9, 45.4] })).toEqual([
+      [45.2, 19.7],
+      [45.4, 19.9],
+    ]);
+    // A box without a shape that carries one is a point.
+    expect(focusBounds({ id: 4, lat: 45.2, lng: 19.8, shape: 'area' })).toEqual([[45.2, 19.8], [45.2, 19.8]]);
   });
 });
 

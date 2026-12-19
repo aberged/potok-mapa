@@ -30,6 +30,7 @@ import type {
   PotokPlace,
   PotokPlaceAttrs,
   PotokPlaceCluster,
+  PotokPlaceFocus,
   PotokPlacesAll,
   PotokPlacesQuery,
   PotokPlacesView,
@@ -469,6 +470,26 @@ function loadPlaceShapes(): Record<string, PotokPlaceShape['geojson']> {
   } catch {
     return {};
   }
+}
+
+// `?focus=<id>`: the place the map opens on, as a page link (`?place=`) gives
+// through `mapConfig` in Potok.
+function devFocus(): PotokPlaceFocus | null {
+  if (typeof location === 'undefined') return null;
+
+  const id = Number(new URLSearchParams(location.search).get('focus'));
+  if (!Number.isInteger(id) || id <= 0) return null;
+
+  const place = loadPlaces().find((row) => row.id === id);
+  if (!place) return null;
+
+  return {
+    id: place.id,
+    lat: place.lat,
+    lng: place.lng,
+    shape: place.shape,
+    ...(place.bbox ? { bbox: place.bbox } : {}),
+  };
 }
 
 // Without a seeded config, OpenStreetMap's tiles straight from the browser
@@ -3097,7 +3118,8 @@ function createServer(el: HTMLElement) {
     // --- Maps ---
 
     mapConfig(): { ok: true } & PotokMapConfig {
-      return { ok: true, ...loadMapConfig() };
+      const focus = devFocus();
+      return { ok: true, ...loadMapConfig(), ...(focus ? { focus } : {}) };
     },
 
     listPlaces(view?: PotokPlacesQuery): { ok: true; places: PotokPlace[]; truncated: boolean } | PotokPlacesAll | PotokPlacesView | PotokError {

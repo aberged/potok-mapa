@@ -26,6 +26,7 @@ import {
   clusterAction,
   clusterKey,
   clusterSize,
+  focusBounds,
   iconKeys,
   inView,
   kindsOnMap,
@@ -58,6 +59,7 @@ import type {
   PotokPinCount,
   PotokPlace,
   PotokPlaceCluster,
+  PotokPlaceFocus,
   PotokPlacesAll,
   PotokPlacesQuery,
   PotokPlacesView,
@@ -305,6 +307,10 @@ export function mountMap(root: HTMLElement) {
   // How many places show each pin on a small map, by the places it was counted from.
   let countedFrom: PotokPlace[] | null = null;
   let allCounts: PotokPinCount[] = [];
+  // The place a link opened the map on (`getMapConfig().focus`): its pin stands
+  // out with a ring and the map starts fitted to it, without opening its sheet.
+  let focusId: number | null = null;
+  let pendingFocus: PotokPlaceFocus | null = null;
 
   const set = (patch: Partial<State>) => {
     state = { ...state, ...patch };
@@ -341,10 +347,13 @@ export function mountMap(root: HTMLElement) {
       const { ok: _ok, ...mapConfig } = config;
       const stored = appConfig && appConfig.ok ? appConfig.config : null;
       const saved = savedBounds(stored?.data);
+      const focus = mapConfig.focus ?? null;
 
       state = { ...state, config: mapConfig, appConfig: stored, guest: profile === null };
       icons = iconKeys(mapConfig.pins);
-      startMap(mapConfig, saved ?? mapConfig.default_bounds);
+      pendingFocus = focus;
+      startMap(mapConfig, focus ? focusBounds(focus) : (saved ?? mapConfig.default_bounds));
+      if (focus) focusView(focus);
       movedEarly = false;
 
       const { reply } = await askPlaces({ extent: true, counts: true });
@@ -367,7 +376,7 @@ export function mountMap(root: HTMLElement) {
 
       // The view the editors saved is in the app's config, which a guest or a
       // non-member does not get: they open on the places, as "Show all" does.
-      if (!saved && !(appConfig && appConfig.ok) && !movedEarly) fitAll(false);
+      if (!saved && !(appConfig && appConfig.ok) && !movedEarly && !focus) fitAll(false);
       if (state.mode === 'view' && movedEarly) scheduleView(0);
     } catch {
       set({ status: 'failed' });
@@ -461,6 +470,7 @@ export function mountMap(root: HTMLElement) {
   const take = (reply: PotokPlacesAll | PotokPlacesView) => {
     if (reply.mode === 'view') showView(reply);
     else showAll(reply);
+    applyPendingFocus();
   };
 
   // All of a map's places: what stays picked stays, as it did.
@@ -616,6 +626,19 @@ export function mountMap(root: HTMLElement) {
     map.on('dblclick zoomstart', () => clearTimeout(tapTimer));
   };
 
+  // The map a link opened on a place starts fitted to it: a point at
+  // `PLACE_ZOOM`, an area or a route framed with the padding "Show all" uses.
+  const focusView = (focus: PotokPlaceFocus) => {
+    if (!map) return;
+
+    if (focus.shape !== 'point' && focus.bbox) {
+      map.fitBounds(focusBounds(focus), { padding: FIT_PADDING, maxZoom: PLACE_ZOOM });
+      return;
+    }
+
+    map.setView([focus.lat, focus.lng], Math.min(PLACE_ZOOM, map.getMaxZoom()));
+  };
+
   const shownOptions = () => ({
     layers: state.layers,
     kind: state.kind,
@@ -747,7 +770,11 @@ export function mountMap(root: HTMLElement) {
         const [west, south, east, north] = place.bbox;
         const covers =
           west <= view.getWest() && east >= view.getEast() && south <= view.getSouth() && north >= view.getNorth();
-        const classes = ['pm-area', covers ? 'is-outline' : '', state.here?.selected === place.id ? 'is-selected' : ''];
+        const classes = [
+          'pm-area',
+          covers ? 'is-outline' : '',
+          state.here?.selected === place.id || focusId === place.id ? 'is-selected' : '',
+        ];
         const latlngs = toLatLngs(geo);
 
         const path = L.polygon(latlngs, {
@@ -830,7 +857,7 @@ export function mountMap(root: HTMLElement) {
         color,
         weight: 3.5,
         interactive: false,
-        className: state.selected === place.id ? 'pm-route is-selected' : 'pm-route',
+        className: state.selected === place.id || focusId === place.id ? 'pm-route is-selected' : 'pm-route',
       }).addTo(routeLayer);
 
       L.polyline(parts, { ...common, color, opacity: 0, weight: 18, bubblingMouseEvents: false, className: 'pm-route-hit' })
@@ -885,26 +912,48 @@ export function mountMap(root: HTMLElement) {
     markAreaSelected();
   };
 
-  // The border picked on a tap stands out and on top; the rest as they were.
+  // The border picked on a tap, or the one the map opened on, stands out and
+  // on top; the rest as they were.
   const markAreaSelected = () => {
     for (const [id, path] of areaPaths) {
-      const selected = state.here?.selected === id;
+      const selected = state.here?.selected === id || focusId === id;
       path.getElement()?.classList.toggle('is-selected', selected);
       if (selected) path.bringToFront();
     }
   };
 
+  // The ring the place the map opened on shows, in front of its pin's SVG
+  // (`.pm-focus-ring`, as on Potok's root map), added and taken away as it stands.
+  const toggleFocusRing = (element: Element | null | undefined, focused: boolean) => {
+    if (!element) return;
+
+    const ring = element.querySelector('.pm-focus-ring');
+
+    if (focused && !ring) {
+      const span = document.createElement('span');
+      span.className = 'pm-focus-ring';
+      span.setAttribute('aria-hidden', 'true');
+      element.insertBefore(span, element.firstChild);
+    } else if (!focused && ring) {
+      ring.remove();
+    }
+  };
+
   // The pin of the group open on the page stands out and on top, and so does
-  // its line for a route.
+  // the one the map opened on, with its ring, and a route's line.
   const markSelected = () => {
     for (const [id, marker] of pinMarkers) {
       const selected = state.selected === id;
-      marker.getElement()?.classList.toggle('is-selected', selected);
-      marker.setZIndexOffset(selected ? 1000 : 0);
+      const focused = focusId === id;
+      const element = marker.getElement();
+      element?.classList.toggle('is-selected', selected);
+      element?.classList.toggle('is-focused', focused);
+      toggleFocusRing(element, focused);
+      marker.setZIndexOffset(selected || focused ? 1000 : 0);
     }
 
     for (const [id, line] of routePaths) {
-      line.getElement()?.classList.toggle('is-selected', state.selected === id);
+      line.getElement()?.classList.toggle('is-selected', state.selected === id || focusId === id);
     }
   };
 
@@ -967,10 +1016,11 @@ export function mountMap(root: HTMLElement) {
 
   const pinMarker = (place: PotokPlace) => {
     const selected = state.selected === place.id;
+    const focused = focusId === place.id;
     const marker = L.marker([place.lat, place.lng], {
       icon: L.divIcon({
-        html: pinSvg(lookOf(place, pins()), pins(), { locked: !place.is_public }),
-        className: selected ? 'pm-pin is-selected' : 'pm-pin',
+        html: `${focused ? '<span class="pm-focus-ring" aria-hidden="true"></span>' : ''}${pinSvg(lookOf(place, pins()), pins(), { locked: !place.is_public })}`,
+        className: ['pm-pin', selected ? 'is-selected' : '', focused ? 'is-focused' : ''].filter(Boolean).join(' '),
         iconSize: [32, 40],
         iconAnchor: [16, 39],
       }),
@@ -978,7 +1028,7 @@ export function mountMap(root: HTMLElement) {
       alt: place.name,
       keyboard: true,
       riseOnHover: true,
-      zIndexOffset: selected ? 1000 : 0,
+      zIndexOffset: selected || focused ? 1000 : 0,
     });
 
     marker.on('click', () => void select(place));
@@ -1115,6 +1165,65 @@ export function mountMap(root: HTMLElement) {
   const goTo = (place: PotokPlace) => {
     map?.flyTo([place.lat, place.lng], Math.max(map.getZoom(), PLACE_ZOOM), { duration: FLY_SECONDS });
     void select(place);
+  };
+
+  const inFocusBox = (bounds: Bounds, focus: PotokPlaceFocus) => {
+    const [[south, west], [north, east]] = bounds;
+    return focus.lat >= south && focus.lat <= north && focus.lng >= west && focus.lng <= east;
+  };
+
+  // The cluster a pin at `lat`, `lng` is in at this zoom, when it is not drawn
+  // alone (the map gathers places closer than 60 px).
+  const clusterAt = (lat: number, lng: number): number | null => {
+    if (!index || !map) return null;
+
+    const [feature] = index.getClusters([lng, lat, lng, lat], Math.round(map.getZoom()));
+    const props = feature?.properties;
+
+    return props && 'cluster' in props && props.cluster ? props.cluster_id : null;
+  };
+
+  // The place the map opened on (`getMapConfig().focus`): its pin stands out
+  // with a ring, and no sheet opens until it is tapped. A place gathered into a
+  // cluster at that zoom opens the list of that cluster; a place the map does
+  // not have is let go.
+  const applyPendingFocus = () => {
+    const focus = pendingFocus;
+    if (!focus || !map) return;
+
+    const place =
+      state.places.find((row) => row.id === focus.id) ?? drawnView.places.find((row) => row.id === focus.id);
+
+    if (place && pinMarkers.has(place.id)) {
+      focusId = place.id;
+      state = { ...state, selected: place.id };
+      pendingFocus = null;
+      markSelected();
+      drawAreas();
+      draw();
+      return;
+    }
+
+    pendingFocus = null;
+
+    if (state.mode === 'view') {
+      const cluster =
+        state.view?.clusters.find((row) => inFocusBox(row.bounds, focus)) ??
+        drawnView.clusters.find((row) => inFocusBox(row.bounds, focus));
+
+      if (cluster) void openSpot(cluster.bounds);
+      return;
+    }
+
+    const clusterId = place ? clusterAt(place.lat, place.lng) : null;
+    if (clusterId === null || !index) return;
+
+    const leaves = index
+      .getLeaves(clusterId, Infinity)
+      .map((leaf) => byId.get(leaf.properties.id))
+      .filter((row): row is PotokPlace => row !== undefined);
+
+    if (leaves.length > 0) set({ panel: { kind: 'spot', ids: leaves.map((row) => row.id) }, menu: false });
   };
 
   // Everything the chips, the search and "only inside" keep: areas and
