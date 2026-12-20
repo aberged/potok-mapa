@@ -51,6 +51,18 @@ describe('built-in templates', () => {
     ]);
   });
 
+  it('keeps a picture the form sent from the device, as Potok stores it', () => {
+    const photo = byId.get('photo')!;
+    const { description, descriptionFormat } = encodeBuiltIn(
+      photo,
+      { ...emptyValues(photo), title: 'Jutro', image: '/pictures/i/42' },
+      t,
+    );
+
+    expect(descriptionFormat).toBe('html');
+    expect(description).toContain('<img src="/pictures/i/42" alt="Jutro">');
+  });
+
   it('write free text as Markdown without a marker', () => {
     const text = byId.get('text')!;
     expect(encodeBuiltIn(text, { source: '**Sve**' }, t)).toEqual({

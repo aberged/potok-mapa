@@ -1494,7 +1494,7 @@ export function mountMap(root: HTMLElement) {
   const backToForm = () => {
     const adding = state.adding;
     if (!adding || adding.step === 'aim' || adding.step === 'form') return;
-    if (adding.step === 'fill' && adding.saving) return;
+    if (adding.step === 'fill' && (adding.saving || adding.uploading > 0)) return;
 
     if (adding.step === 'fill') templateDrafts[adding.template.id] = adding.values;
 
@@ -1503,7 +1503,7 @@ export function mountMap(root: HTMLElement) {
 
   const backToTemplates = () => {
     const adding = state.adding;
-    if (adding?.step !== 'fill' || adding.saving) return;
+    if (adding?.step !== 'fill' || adding.saving || adding.uploading > 0) return;
 
     templateDrafts[adding.template.id] = adding.values;
     set({ adding: { step: 'template', ...baseOf(adding), error: null } });
@@ -1634,29 +1634,76 @@ export function mountMap(root: HTMLElement) {
     updateFill({ uploading: Math.max(0, adding.uploading - 1) });
   };
 
+  // A row whose upload is on its way: hidden in the field and never saved,
+  // and swapped for the address wherever it stands when the upload lands, so
+  // removing or adding a row meanwhile cannot put the address in another row.
+  const UPLOAD_ROW = '\u0000upload:';
+  let uploadSeq = 0;
+
+  // The media Potok's uploadImage and uploadMedia take
+  // (ValueAttachment.image_types/0 and video_types/0), so the picker offers no
+  // file the server refuses.
+  const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/avif';
+  const VIDEO_ACCEPT = 'video/mp4,video/webm,video/ogg,video/quicktime';
+
   const uploadFor = async (field: TemplateField, file: File, index: number) => {
-    if (!beginUpload()) return;
+    const adding = state.adding;
+    if (adding?.step !== 'fill' || !beginUpload()) return;
+
+    const templateId = adding.template.id;
+    const sentinel = field.kind === 'pictures' ? `${UPLOAD_ROW}${++uploadSeq}` : null;
+    const previous = field.kind === 'pictures' ? (listValue(adding, field.key)[index] ?? '') : '';
+    if (sentinel) setPicture(field, index, { address: sentinel });
+
+    const current = () => {
+      const now = state.adding;
+      return now?.step === 'fill' && now.template.id === templateId ? now : null;
+    };
+
+    const settle = (value: string) => {
+      if (!sentinel) return;
+      const now = current();
+      if (!now) return;
+
+      const { key, pictures, captions } = pictureValues(now, field);
+      const at = pictures.indexOf(sentinel);
+      if (at === -1) return;
+
+      pictures[at] = value;
+      const values = { ...now.values, [field.key]: pictures, [key]: captions };
+      templateDrafts[now.template.id] = values;
+      set({ adding: { ...now, values } });
+    };
 
     try {
       if (field.kind === 'video') {
         const reply = await potok.uploadMedia(file).catch(() => null);
-        if (reply?.ok && reply.file.url) setFillValue(field.key, reply.file.url);
-        else setFillError(reply && !reply.ok ? reply.message || t('videoFailed') : t('videoFailed'));
+        if (reply?.ok && reply.file.url) {
+          if (current()) setFillValue(field.key, reply.file.path ?? reply.file.url);
+        } else if (current()) {
+          setFillError(reply && !reply.ok ? reply.message || t('videoFailed') : t('videoFailed'));
+        }
         return;
       }
 
       const shrunk = await shrinkImage(file);
       if (!shrunk) {
-        setFillError(t('imageUnreadable'));
+        settle(previous);
+        if (current()) setFillError(t('imageUnreadable'));
         return;
       }
 
       const reply = await potok.uploadImage(shrunk).catch(() => null);
       if (reply?.ok && reply.file.url) {
-        if (field.kind === 'pictures') setPicture(field, index, { address: reply.file.url });
-        else setFillValue(field.key, reply.file.url);
+        const address = reply.file.path ?? reply.file.url;
+        if (!current()) return;
+        if (sentinel) settle(address);
+        else setFillValue(field.key, address);
       } else {
-        setFillError(reply && !reply.ok ? reply.message || t('uploadFailed') : t('uploadFailed'));
+        settle(previous);
+        if (current()) {
+          setFillError(reply && !reply.ok ? reply.message || t('uploadFailed') : t('uploadFailed'));
+        }
       }
     } finally {
       endUpload();
@@ -2353,7 +2400,7 @@ export function mountMap(root: HTMLElement) {
       <input
         type="file"
         class="sr-only"
-        accept=${field.kind === 'video' ? 'video/*' : 'image/*'}
+        accept=${field.kind === 'video' ? VIDEO_ACCEPT : IMAGE_ACCEPT}
         ?disabled=${adding.saving || busy}
         @change=${(event: Event) => onFilePicked(event, field, index ?? 0)}
       />
@@ -2480,7 +2527,7 @@ export function mountMap(root: HTMLElement) {
                 type="url"
                 inputmode="url"
                 placeholder=${t('pictureAddress')}
-                .value=${picture}
+                .value=${picture.startsWith(UPLOAD_ROW) ? '' : picture}
                 ?disabled=${adding.saving}
                 @input=${(event: Event) =>
                   setPicture(field, index, { address: (event.target as HTMLInputElement).value })}

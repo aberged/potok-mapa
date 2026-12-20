@@ -122,11 +122,12 @@ export function webAddress(value: string): string {
   return '';
 }
 
-/** A picture address a template may show: http, https, or the group's avatar. */
+/** A picture address a template may show: http, https, the group's avatar, or a picture of a description here. */
 export function imageAddress(value: string): string {
   const text = value.trim();
   if (/^https?:\/\/\S+$/i.test(text)) return lowerScheme(text);
   if (/^\/avatar\/group\/\d+(\?\w+=\w+)?$/.test(text)) return text;
+  if (/^\/pictures\/i\/[1-9]\d*$/.test(text)) return text;
   return '';
 }
 

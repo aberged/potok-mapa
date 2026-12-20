@@ -550,6 +550,8 @@ export type PotokUploadedFile = {
   type: string;
   /** Only for a picture, video or document of the app: an address anyone who sees the app opens (a document downloads). */
   url?: string;
+  /** For a picture or video of the app: what a description stores (`/pictures/i/<id>`), signed by Potok when it draws it. */
+  path?: string;
 };
 
 /** A field of a group's own template, as `listTemplates` gives it. */
